@@ -696,16 +696,31 @@ func TestProgressCountsUploads(t *testing.T) {
 	la := a.folder("docs", R)
 	write(t, la, "one.txt", "12345")
 	write(t, la, "two.txt", "123")
+	lb := a.folder("pics", DriveRoot+"/PC/Pics")
+	write(t, lb, "p.jpg", "1234567")
 	var got []Progress
 	a.Progress = func(p Progress) { got = append(got, p) }
-	if r := a.sync(); r.Uploaded != 2 {
+	if r := a.sync(); r.Uploaded != 3 {
 		t.Fatalf("uploaded %d", r.Uploaded)
 	}
-	if len(got) != 3 {
+	if len(got) != 4 {
 		t.Fatalf("calls %+v", got)
 	}
-	if got[0] != (Progress{Files: 2, Bytes: 8}) || got[2] != (Progress{Files: 2, FilesDone: 2, Bytes: 8, BytesDone: 8}) {
+	first, last := got[0], got[3]
+	if first.Files != 3 || first.Bytes != 15 || first.FilesDone != 0 ||
+		last.FilesDone != 3 || last.BytesDone != 15 {
 		t.Fatalf("progress %+v", got)
+	}
+	// Per folder, for the page's folder list.
+	if f := first.Folders["docs"]; f != (FolderProgress{Files: 2, Bytes: 8}) {
+		t.Fatalf("docs at start %+v", f)
+	}
+	if f := last.Folders["pics"]; f != (FolderProgress{Files: 1, FilesDone: 1, Bytes: 7, BytesDone: 7}) {
+		t.Fatalf("pics at end %+v", f)
+	}
+	got[0].Folders["docs"] = FolderProgress{} // each call has its own copy
+	if got[1].Folders["docs"].Files != 2 {
+		t.Fatal("calls share one map")
 	}
 	got = nil
 	a.sync()

@@ -142,6 +142,17 @@ type Progress struct {
 	FilesDone int   `json:"filesDone"` // of them handled (sent, failed or left for the next pass)
 	Bytes     int64 `json:"bytes"`
 	BytesDone int64 `json:"bytesDone"`
+	// Folders: the same per mirrored folder (Pair.ID), only folders with
+	// uploads in this pass. Each call gets its own copy.
+	Folders map[string]FolderProgress `json:"folders,omitempty"`
+}
+
+// FolderProgress is one folder's share of a pass's uploads.
+type FolderProgress struct {
+	Files     int   `json:"files"`
+	FilesDone int   `json:"filesDone"`
+	Bytes     int64 `json:"bytes"`
+	BytesDone int64 `json:"bytesDone"`
 }
 
 var ErrTooManyConflicts = errors.New("the vault kept changing during the sync; will try again")
@@ -568,19 +579,33 @@ func mimeOf(rel string) string {
 // write per batch. State is updated only for batches the cloud took.
 func (e *Engine) commit(remote *vault.Remote, todo []*work, opt Options, res *Result) error {
 	var pr Progress
+	per := map[string]FolderProgress{}
 	for _, w := range todo {
 		if !w.delete {
 			pr.Files++
 			pr.Bytes += w.size
+			f := per[w.pair.ID]
+			f.Files++
+			f.Bytes += w.size
+			per[w.pair.ID] = f
 		}
 	}
 	tell := func(w *work) {
-		if w != nil {
+		if w != nil && !w.delete {
 			pr.FilesDone++
 			pr.BytesDone += w.size
+			f := per[w.pair.ID]
+			f.FilesDone++
+			f.BytesDone += w.size
+			per[w.pair.ID] = f
 		}
 		if e.Progress != nil && pr.Files > 0 {
-			e.Progress(pr)
+			out := pr
+			out.Folders = make(map[string]FolderProgress, len(per))
+			for id, f := range per {
+				out.Folders[id] = f
+			}
+			e.Progress(out)
 		}
 	}
 	tell(nil)
