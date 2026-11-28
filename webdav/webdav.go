@@ -361,6 +361,55 @@ func (c *Client) children(rel string) ([]entry, error) {
 	return out, nil
 }
 
+// Space asks the server for the folder's quota (RFC 4331). A server
+// that does not say gives Total 0 (not known).
+func (c *Client) Space() (vault.Space, error) {
+	const q = `<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop>` +
+		`<d:quota-used-bytes/><d:quota-available-bytes/></d:prop></d:propfind>`
+	res, err := c.req("PROPFIND", c.base()+"/", map[string]string{
+		"Depth": "0", "Content-Type": "application/xml; charset=utf-8",
+	}, []byte(q))
+	if err != nil {
+		return vault.Space{}, err
+	}
+	if err := check(res, "quota"); err != nil {
+		return vault.Space{}, err
+	}
+	defer res.Body.Close()
+	var ms struct {
+		Responses []struct {
+			Propstat []struct {
+				Prop struct {
+					Used  string `xml:"DAV: quota-used-bytes"`
+					Avail string `xml:"DAV: quota-available-bytes"`
+				} `xml:"DAV: prop"`
+			} `xml:"DAV: propstat"`
+		} `xml:"DAV: response"`
+	}
+	if err := xml.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&ms); err != nil {
+		return vault.Space{}, fmt.Errorf("quota: %w", err)
+	}
+	var sp vault.Space
+	avail := int64(-1)
+	for _, r := range ms.Responses {
+		for _, ps := range r.Propstat {
+			if n, err := strconv.ParseInt(strings.TrimSpace(ps.Prop.Used), 10, 64); err == nil && n >= 0 {
+				sp.Used = n
+			}
+			if n, err := strconv.ParseInt(strings.TrimSpace(ps.Prop.Avail), 10, 64); err == nil && n >= 0 {
+				avail = n // negative values mean "unknown" or "no limit"
+			}
+		}
+		break // Depth 0: the folder itself
+	}
+	if avail >= 0 {
+		sp.Total = sp.Used + avail
+	}
+	return sp, nil
+}
+
+var _ vault.SpaceReader = (*Client)(nil)
+
 // ---------- vault.Store ----------
 
 // GetSyncBlob reads orOS's sync blob next to vault/ (vault.BlobReader,
