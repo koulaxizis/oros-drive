@@ -8,13 +8,33 @@ import (
 	"github.com/koulaxizis/oros-drive/vault"
 )
 
+// UsageInfo is the vault's space and, where the cloud says, the whole
+// account's (used of total), for the settings page.
+type UsageInfo struct {
+	*vault.Usage
+	Cloud *vault.Space `json:"cloud,omitempty"`
+}
+
 // Usage is the vault's space, for the settings page.
-func (s *Service) Usage() (*vault.Usage, error) {
+func (s *Service) Usage() (*UsageInfo, error) {
 	v, err := s.vaultNow()
 	if err != nil {
 		return nil, err
 	}
-	return v.Usage(time.Now())
+	u, err := v.Usage(time.Now())
+	if err != nil {
+		return nil, err
+	}
+	out := &UsageInfo{Usage: u}
+	s.mu.Lock()
+	st := s.store()
+	s.mu.Unlock()
+	if sr, ok := st.(vault.SpaceReader); ok {
+		if sp, err := sr.Space(); err == nil {
+			out.Cloud = &sp
+		}
+	}
+	return out, nil
 }
 
 // CleanUp removes objects no file uses any more (vault.CleanUp), never

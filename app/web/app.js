@@ -53,6 +53,7 @@ var T = {
     spaceTitle: "Space in {cloud}",
     spaceText: "Files are stored encrypted. Deleted and replaced files leave content behind that no file uses; after 30 days it can be removed.",
     spaceShow: "Show space use", spaceWait: "Counting…",
+    spCloud: "Your {cloud}: {u} used of {t} ({f} free)", spCloudUsed: "Your {cloud}: {u} used (the server does not say its total)",
     spFiles: "{f} in orOS, {s}", spStored: "Stored in {cloud} (encrypted): {s} in {n} pieces",
     spUnused: "No longer used: {s}", spFree: "Unused for more than 30 days, can be removed: {s}",
     spMissing: "{n} files have no stored content and cannot be opened on any device",
@@ -140,6 +141,7 @@ var T = {
     spaceTitle: "Χώρος στο {cloud}",
     spaceText: "Τα αρχεία αποθηκεύονται κρυπτογραφημένα. Όσα σβήστηκαν ή αντικαταστάθηκαν αφήνουν περιεχόμενο που δεν χρησιμοποιεί κανένα αρχείο· μετά από 30 ημέρες μπορεί να αφαιρεθεί.",
     spaceShow: "Εμφάνιση χώρου", spaceWait: "Μετράει…",
+    spCloud: "Το {cloud} σου: {u} σε χρήση από {t} ({f} ελεύθερα)", spCloudUsed: "Το {cloud} σου: {u} σε χρήση (ο server δεν λέει το σύνολο)",
     spFiles: "{f} στο orOS, {s}", spStored: "Αποθηκευμένα στο {cloud} (κρυπτογραφημένα): {s} σε {n} κομμάτια",
     spUnused: "Δεν χρησιμοποιούνται πια: {s}", spFree: "Αχρησιμοποίητα πάνω από 30 ημέρες, μπορούν να αφαιρεθούν: {s}",
     spMissing: "{n} αρχεία δεν έχουν αποθηκευμένο περιεχόμενο και δεν ανοίγουν σε καμία συσκευή",
@@ -368,6 +370,8 @@ function showUsage() {
     msg("space-msg", "");
     var ul = $("space-list"); ul.textContent = "";
     function line(text) { ul.appendChild(el("li", "", text)); }
+    var c = u.cloud;
+    if (c) line(c.total ? t("spCloud", { u: size(c.used), t: size(c.total), f: size(Math.max(0, c.total - c.used)) }) : t("spCloudUsed", { u: size(c.used) }));
     line(t("spFiles", { f: u.files === 1 ? t("file1") : t("files", { n: u.files }), s: size(u.fileBytes) }));
     line(t("spStored", { n: u.objects, s: size(u.stored) }));
     line(t("spUnused", { s: size(u.unusedBytes) }));

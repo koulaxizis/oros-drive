@@ -547,7 +547,50 @@ func (c *Client) CurrentAccount() (*Account, error) {
 	return &Account{Email: a.Email, Name: a.Name.Display}, nil
 }
 
+// Space is the account's storage (users/get_space_usage). In a team the
+// person's own limit counts when the team set one, else the team's.
+func (c *Client) Space() (vault.Space, error) {
+	res, err := c.do(func(tok string) (*http.Request, error) {
+		req, err := http.NewRequest("POST", c.APIBase+"users/get_space_usage", nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		return req, nil
+	})
+	if err != nil {
+		return vault.Space{}, err
+	}
+	if res.StatusCode != 200 {
+		return vault.Space{}, fmt.Errorf("space: %d %s", res.StatusCode, readError(res))
+	}
+	defer res.Body.Close()
+	var u struct {
+		Used       int64 `json:"used"`
+		Allocation struct {
+			Tag            string `json:".tag"`
+			Allocated      int64  `json:"allocated"`
+			UserAllocated  int64  `json:"user_within_team_space_allocated"`
+			UserUsedCached int64  `json:"user_within_team_space_used_cached"`
+			TeamUsed       int64  `json:"used"`
+		} `json:"allocation"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&u); err != nil {
+		return vault.Space{}, err
+	}
+	sp := vault.Space{Used: u.Used, Total: u.Allocation.Allocated}
+	if u.Allocation.Tag == "team" {
+		if u.Allocation.UserAllocated > 0 {
+			sp.Total = u.Allocation.UserAllocated // the person's own share
+		} else if u.Allocation.TeamUsed > sp.Used {
+			sp.Used = u.Allocation.TeamUsed // the team's space, shared
+		}
+	}
+	return sp, nil
+}
+
 var _ vault.Store = (*Client)(nil)
+var _ vault.SpaceReader = (*Client)(nil)
 
 // Revoke ends this sign-in on Dropbox's side (best effort on logout).
 func (c *Client) Revoke() error {

@@ -324,3 +324,16 @@ func TestGetSyncBlob(t *testing.T) {
 		t.Fatalf("blob next to vault/: %q %v", b, err)
 	}
 }
+
+// A server that names no quota: used 0, total unknown, no error.
+func TestSpaceWithoutQuota(t *testing.T) {
+	s := server(t)
+	c := client(t, s)
+	if _, err := c.Put("vault/manifest.json", []byte("{}"), vault.CreateOnly); err != nil {
+		t.Fatal(err)
+	}
+	sp, err := c.Space()
+	if err != nil || sp.Total != 0 {
+		t.Fatal(sp, err)
+	}
+}

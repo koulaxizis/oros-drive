@@ -33,6 +33,7 @@ type fakeDropbox struct {
 	refreshes int
 	calls     []string
 	argHeads  []string
+	space     map[string]any // users/get_space_usage answer
 }
 
 type fakeFile struct {
@@ -178,6 +179,8 @@ func (f *fakeDropbox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		jsonOut(w, 200, map[string]any{"entries": entries, "has_more": end < len(keys), "cursor": fmt.Sprint(end)})
 	case "users/get_current_account":
 		jsonOut(w, 200, map[string]any{"email": "user@example.com", "name": map[string]string{"display_name": "Test User"}})
+	case "users/get_space_usage":
+		jsonOut(w, 200, f.space)
 	case "auth/token/revoke":
 		jsonOut(w, 200, nil)
 	default:
@@ -453,5 +456,30 @@ func TestGetSyncBlob(t *testing.T) {
 	f.mu.Unlock()
 	if b, err := c.GetSyncBlob(); err != nil || string(b) != `{"ver":"oros-signal"}` {
 		t.Fatalf("blob next to /vault: %q %v", b, err)
+	}
+}
+
+// The account's space: a personal plan, a team with a limit per person,
+// and a team that shares one space.
+func TestSpace(t *testing.T) {
+	f, c, done := newFake()
+	defer done()
+	for _, tc := range []struct {
+		answer      map[string]any
+		used, total int64
+	}{
+		{map[string]any{"used": 100, "allocation": map[string]any{".tag": "individual", "allocated": 2 << 40}}, 100, 2 << 40},
+		{map[string]any{"used": 100, "allocation": map[string]any{".tag": "team", "used": 5000, "allocated": 5 << 40,
+			"user_within_team_space_allocated": 1 << 40}}, 100, 1 << 40},
+		{map[string]any{"used": 100, "allocation": map[string]any{".tag": "team", "used": 5000, "allocated": 5 << 40,
+			"user_within_team_space_allocated": 0}}, 5000, 5 << 40},
+	} {
+		f.mu.Lock()
+		f.space = tc.answer
+		f.mu.Unlock()
+		sp, err := c.Space()
+		if err != nil || sp.Used != tc.used || sp.Total != tc.total {
+			t.Fatal(sp, err, tc.answer)
+		}
 	}
 }
