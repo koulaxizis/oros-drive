@@ -94,7 +94,7 @@ type Service struct {
 	uiPort   int      // the settings page's port, for a sign-in orOS hands over
 	handoff  *handoff // a Dropbox sign-in whose answer orOS passes on
 	events   []mirror.Event
-	approve  map[string]bool
+	approve  map[string]string
 	folders  map[string]mirror.FolderStatus
 	lastRev  string
 	disk     *vdisk.Disk
@@ -115,7 +115,7 @@ func NewService(version string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{Version: version, settings: st, approve: map[string]bool{},
+	s := &Service{Version: version, settings: st, approve: map[string]string{},
 		folders: map[string]mirror.FolderStatus{},
 		kick:    make(chan struct{}, 1), changed: make(chan struct{}, 1), updateNow: make(chan struct{}, 1)}
 	if d := os.Getenv("OROS_DRIVE_STORE_DIR"); d != "" {
@@ -678,12 +678,25 @@ func (s *Service) PauseFolder(id string, paused bool) error {
 	return errors.New("no such folder")
 }
 
-// ApproveDeletes lets the next pass carry out a folder's held deletions.
-func (s *Service) ApproveDeletes(id string) {
+// ErrHeldChanged: the held deletions the person approved are not the
+// set waiting now.
+var ErrHeldChanged = errors.New("the list changed meanwhile; look at it again")
+
+// ApproveDeletes lets the next pass carry out a folder's held deletions:
+// exactly the set named by sig (HeldSig of the status the page showed).
+// sig "" approves the set held now (the Android app, which shows the
+// count only). A set that changes before the pass stays held.
+func (s *Service) ApproveDeletes(id, sig string) error {
 	s.mu.Lock()
-	s.approve[id] = true
+	cur := s.folders[id].HeldSig
+	if cur == "" || (sig != "" && sig != cur) {
+		s.mu.Unlock()
+		return ErrHeldChanged
+	}
+	s.approve[id] = cur
 	s.mu.Unlock()
 	s.Kick()
+	return nil
 }
 
 // SetPaused pauses or resumes everything.
@@ -889,7 +902,7 @@ func (s *Service) SyncOnce() (busy bool, err error) {
 	s.mu.Lock()
 	pairs := append([]mirror.Pair{}, s.settings.Folders...)
 	approve := s.approve
-	s.approve = map[string]bool{}
+	s.approve = map[string]string{}
 	s.mu.Unlock()
 
 	res, err := e.Sync(pairs, approve)

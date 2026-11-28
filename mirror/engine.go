@@ -11,6 +11,8 @@
 package mirror
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -89,14 +91,44 @@ const (
 
 // FolderStatus is the outcome of a pass for one folder.
 type FolderStatus struct {
-	ID          string    `json:"id"`
-	State       string    `json:"state"`
-	Error       string    `json:"error,omitempty"`
-	Files       int       `json:"files"`
-	HeldDeletes int       `json:"heldDeletes,omitempty"`
-	LocalOnly   []string  `json:"localOnly,omitempty"` // too big to upload
-	Skipped     []string  `json:"skipped,omitempty"`   // cloud names this system cannot hold, case clashes, unreadable
-	LastSync    time.Time `json:"lastSync,omitempty"`
+	ID          string `json:"id"`
+	State       string `json:"state"`
+	Error       string `json:"error,omitempty"`
+	Files       int    `json:"files"`
+	HeldDeletes int    `json:"heldDeletes,omitempty"`
+	// Held lists the held deletions (at most MaxHeldList, sorted by
+	// path) so the person sees each file before saying yes; HeldSig
+	// names the whole set, and only that set can be approved.
+	Held      []HeldDelete `json:"held,omitempty"`
+	HeldSig   string       `json:"heldSig,omitempty"`
+	LocalOnly []string     `json:"localOnly,omitempty"` // too big to upload
+	Skipped   []string     `json:"skipped,omitempty"`   // cloud names this system cannot hold, case clashes, unreadable
+	LastSync  time.Time    `json:"lastSync,omitempty"`
+}
+
+// HeldDelete is one held deletion. In says where the file was deleted:
+// "here" (on this computer: the yes deletes it in orOS too) or "oros"
+// (in orOS: the yes moves this computer's copy to the trash).
+type HeldDelete struct {
+	Path string `json:"p"`
+	In   string `json:"in"`
+}
+
+// MaxHeldList caps the held list carried in a FolderStatus (the page
+// asks for it every few seconds); HeldDeletes and HeldSig always cover
+// the whole set.
+const MaxHeldList = 20000
+
+// heldSig names a set of held deletions (sorted), as cloudfiles does.
+func heldSig(list []HeldDelete) string {
+	h := sha256.New()
+	for _, d := range list {
+		h.Write([]byte(d.In))
+		h.Write([]byte{1})
+		h.Write([]byte(d.Path))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)[:12])
 }
 
 // Result sums up a pass.
@@ -177,11 +209,12 @@ func (e *Engine) log(kind, folder, p, detail string) {
 	}
 }
 
-// Sync runs one pass over pairs. approve holds the folders whose held
-// deletions the user confirmed. Errors that stop the whole pass (no
+// Sync runs one pass over pairs. approve maps a folder id to the
+// HeldSig of the held deletions the user confirmed: only that exact set
+// is carried out; a set that changed meanwhile stays held. Errors that stop the whole pass (no
 // network, vault locked) are returned; per-folder trouble is in the
 // result.
-func (e *Engine) Sync(pairs []Pair, approve map[string]bool) (*Result, error) {
+func (e *Engine) Sync(pairs []Pair, approve map[string]string) (*Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for tries := 0; ; tries++ {
@@ -213,7 +246,7 @@ type work struct {
 	copyOf string // conflict copy of this path: its marker clears after the commit
 }
 
-func (e *Engine) pass(remote *vault.Remote, pairs []Pair, approve map[string]bool) (*Result, error) {
+func (e *Engine) pass(remote *vault.Remote, pairs []Pair, approve map[string]string) (*Result, error) {
 	opt := e.Opt.withDefaults()
 	res := &Result{Folders: map[string]*FolderStatus{}}
 	states := map[string]*State{}
@@ -286,7 +319,7 @@ func under(paths []string, rel string) bool {
 
 // planFolder applies the cloud's changes to one folder and returns the
 // uploads and vault removals it needs.
-func (e *Engine) planFolder(p *Pair, f Folder, st *State, remote *vault.Remote, approved bool, opt Options, res *Result, fs *FolderStatus) ([]*work, error) {
+func (e *Engine) planFolder(p *Pair, f Folder, st *State, remote *vault.Remote, approved string, opt Options, res *Result, fs *FolderStatus) ([]*work, error) {
 	sc, err := scan(f, st, e.now(), opt.StableAfter)
 	if err != nil {
 		return nil, err
@@ -355,7 +388,7 @@ func (e *Engine) planFolder(p *Pair, f Folder, st *State, remote *vault.Remote, 
 		ent vault.Entry
 	}
 	var steps []step
-	deletes := 0
+	var dels []HeldDelete
 	for _, rel := range rels {
 		lf := sc.files[rel]
 		if lf != nil && lf.Unknown {
@@ -398,14 +431,24 @@ func (e *Engine) planFolder(p *Pair, f Folder, st *State, remote *vault.Remote, 
 			r.Size, r.MTime, r.Local = lf.Size, lf.MTime, lf.Hash
 		}
 		if act == DeleteLocal || act == DeleteRemote {
-			deletes++
+			in := "here"
+			if act == DeleteLocal {
+				in = "oros"
+			}
+			dels = append(dels, HeldDelete{Path: rel, In: in})
 		}
 		steps = append(steps, step{rel, act, lf, ent})
 	}
 
-	held := deletes > opt.MaxDeletes && !approved
-	if held {
-		fs.State, fs.HeldDeletes = StateHeld, deletes
+	held := false
+	if len(dels) > opt.MaxDeletes {
+		sort.Slice(dels, func(i, j int) bool { return dels[i].Path < dels[j].Path })
+		sig := heldSig(dels)
+		if approved != sig {
+			held = true
+			fs.State, fs.HeldDeletes, fs.HeldSig = StateHeld, len(dels), sig
+			fs.Held = dels[:min(len(dels), MaxHeldList)]
+		}
 	}
 
 	var todo []*work

@@ -31,7 +31,11 @@ var T = {
     none: "No folders yet.",
     fOk: "Up to date", fPaused: "Paused", fMissing: "The folder is missing (an unplugged disk?). Nothing is changed until it is back.",
     fReset: "The vault in {cloud} is empty although this folder was synced. Nothing was deleted here. Check orOS, then remove and add the folder again to start over.",
-    fError: "Error: ", fHeld: "{n} files were deleted at once. Delete them in orOS too?",
+    fError: "Error: ", fHeld: "{n} deletions at once wait for your yes. Nothing is deleted until you say so.",
+    fHeldHere: "{n} were deleted on this computer: the yes deletes them in orOS too.",
+    fHeldOros: "{n} were deleted in orOS: the yes moves this computer's copies to its Trash.",
+    inHere: "deleted here", inOros: "deleted in orOS",
+    heldSave: "Save the list",
     approve: "Yes, delete them", keepPaused: "No, pause this folder",
     files: "{n} files", file1: "1 file", auto: "Auto", lastSync: "synced {t}",
     localOnly: "{n} files are bigger than the limit and stay only on this computer",
@@ -119,7 +123,11 @@ var T = {
     none: "Δεν υπάρχουν φάκελοι ακόμα.",
     fOk: "Ενημερωμένος", fPaused: "Σε παύση", fMissing: "Ο φάκελος λείπει (αποσυνδεδεμένος δίσκος;). Δεν αλλάζει τίποτα μέχρι να επιστρέψει.",
     fReset: "Το Vault στο {cloud} είναι άδειο, ενώ αυτός ο φάκελος είχε συγχρονιστεί. Δεν σβήστηκε τίποτα εδώ. Έλεγξε το orOS και μετά αφαίρεσε και πρόσθεσε ξανά τον φάκελο για να ξεκινήσει από την αρχή.",
-    fError: "Σφάλμα: ", fHeld: "Σβήστηκαν {n} αρχεία μαζί. Να σβηστούν και στο orOS;",
+    fError: "Σφάλμα: ", fHeld: "{n} διαγραφές μαζί περιμένουν το «ναι» σου. Δεν σβήνεται τίποτα αν δεν το πεις.",
+    fHeldHere: "{n} σβήστηκαν σε αυτόν τον υπολογιστή: με το «ναι» σβήνονται και στο orOS.",
+    fHeldOros: "{n} σβήστηκαν στο orOS: με το «ναι» τα αντίγραφα αυτού του υπολογιστή πάνε στον Κάδο του.",
+    inHere: "σβήστηκε εδώ", inOros: "σβήστηκε στο orOS",
+    heldSave: "Αποθήκευση της λίστας",
     approve: "Ναι, σβήσ' τα", keepPaused: "Όχι, παύση του φακέλου",
     files: "{n} αρχεία", file1: "1 αρχείο", auto: "Αυτόματα", lastSync: "συγχρονίστηκε {t}",
     localOnly: "{n} αρχεία είναι μεγαλύτερα από το όριο και μένουν μόνο σε αυτόν τον υπολογιστή",
@@ -385,18 +393,45 @@ function showUsage() {
   }).catch(function (e) { msg("space-msg", e.message, true); });
 }
 
-function list(title, items) {
-  var d = el("details");
+// The folder list is drawn again on every refresh (every 3 s): a list
+// the person opened stays open and keeps its scroll position.
+var openLists = {}, listScroll = {}, afterFolders = [];
+function list(key, title, items, line) {
+  var d = el("details", "files");
   d.appendChild(el("summary", "", title));
   var ul = el("ul");
-  items.slice(0, 200).forEach(function (p) { ul.appendChild(el("li", "", p)); });
+  var fill = function () {
+    if (ul.childNodes.length) return;
+    items.slice(0, 5000).forEach(function (p) { ul.appendChild(el("li", "", line ? line(p) : p)); });
+    if (items.length > 5000) ul.appendChild(el("li", "", t("heldMore", { n: items.length - 5000 })));
+  };
+  d.open = !!openLists[key];
+  if (d.open) {
+    fill();
+    afterFolders.push(function () { ul.scrollTop = listScroll[key] || 0; });
+  }
+  d.ontoggle = function () { openLists[key] = d.open; if (d.open) fill(); };
+  ul.onscroll = function () { listScroll[key] = ul.scrollTop; };
   d.appendChild(ul);
   return d;
 }
 
+// Saves text as a file through the browser's download.
+function saveText(name, text) {
+  var a = el("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + text], { type: "text/plain;charset=utf-8" }));
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
+var heldErr = {};
+
 function renderFolders() {
   var ul = $("folder-list");
   ul.textContent = "";
+  afterFolders = [];
   var folders = state.settings.folders || [];
   if (!folders.length) { ul.appendChild(el("li", "note", t("none"))); return; }
   folders.forEach(function (p) {
@@ -426,19 +461,38 @@ function renderFolders() {
       st.className = "state " + cls;
       li.appendChild(st);
     }
+    if (f.state !== "held") delete heldErr[p.id];
     if (f.state === "held" && !p.paused) {
-      var h = el("div", "held");
+      var h = el("div", "held"), held = f.held || [], here = 0, oros = 0;
+      held.forEach(function (x) { if (x.in === "oros") oros++; else here++; });
       h.appendChild(el("div", "", t("fHeld", { n: f.heldDeletes })));
+      if (here) h.appendChild(el("div", "", t("fHeldHere", { n: here })));
+      if (oros) h.appendChild(el("div", "", t("fHeldOros", { n: oros })));
+      var where = function (x) { return (x.in === "oros" ? t("inOros") : t("inHere")) + " · " + x.p; };
+      h.appendChild(list(p.id + ":held:" + f.heldSig, t("heldList"), held, where));
+      if (heldErr[p.id]) h.appendChild(el("div", "note bad", heldErr[p.id]));
       var r = el("div", "row wrap");
+      var save = el("button", "btn small", t("heldSave"));
+      save.onclick = function () {
+        saveText("orOS Drive - " + p.remote.split("/").pop() + " - held deletions.txt",
+          held.map(function (x) { return (x.in === "oros" ? t("inOros") : t("inHere")) + "\t" + x.p; }).join("\r\n") + "\r\n");
+      };
+      r.appendChild(save);
       var yes = el("button", "btn small danger", t("approve"));
-      yes.onclick = function () { api("folders/approve", { id: p.id }).then(refresh); };
+      yes.onclick = function () {
+        if (!confirm(t("heldAsk", { n: f.heldDeletes }))) return;
+        yes.disabled = true;
+        api("folders/approve", { id: p.id, sig: f.heldSig })
+          .then(function () { delete heldErr[p.id]; refresh(); })
+          .catch(function (e) { heldErr[p.id] = e.message; refresh(); });
+      };
       var no = el("button", "btn small", t("keepPaused"));
       no.onclick = function () { api("folders/pause", { id: p.id, paused: true }).then(refresh); };
       r.appendChild(yes); r.appendChild(no); h.appendChild(r);
       li.appendChild(h);
     }
-    if (f.localOnly && f.localOnly.length) li.appendChild(list(t("localOnly", { n: f.localOnly.length }), f.localOnly));
-    if (f.skipped && f.skipped.length) li.appendChild(list(t("skipped", { n: f.skipped.length }), f.skipped));
+    if (f.localOnly && f.localOnly.length) li.appendChild(list(p.id + ":big", t("localOnly", { n: f.localOnly.length }), f.localOnly));
+    if (f.skipped && f.skipped.length) li.appendChild(list(p.id + ":skipped", t("skipped", { n: f.skipped.length }), f.skipped));
     var row = el("div", "row wrap");
     var open = el("button", "btn small", t("open"));
     open.onclick = function () { api("folders/open", { id: p.id }); };
@@ -450,6 +504,7 @@ function renderFolders() {
     li.appendChild(row);
     ul.appendChild(li);
   });
+  afterFolders.forEach(function (f) { f(); });
 }
 
 function renderEvents() {

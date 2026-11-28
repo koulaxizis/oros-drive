@@ -53,6 +53,7 @@ type device struct {
 	env    *env
 	pairs  []Pair
 	events []Event
+	last   *Result
 }
 
 func (e *env) device(name string) *device {
@@ -77,16 +78,23 @@ func (d *device) folder(id, remote string) string {
 	return local
 }
 
+// sync runs a pass; each approve is "id" (the set the last pass held
+// for that folder) or "id=sig".
 func (d *device) sync(approve ...string) *Result {
 	d.env.t.Helper()
-	ap := map[string]bool{}
+	ap := map[string]string{}
 	for _, a := range approve {
-		ap[a] = true
+		id, sig, ok := strings.Cut(a, "=")
+		if !ok && d.last != nil && d.last.Folders[id] != nil {
+			sig = d.last.Folders[id].HeldSig
+		}
+		ap[id] = sig
 	}
 	r, err := d.Sync(d.pairs, ap)
 	if err != nil {
 		d.env.t.Fatalf("sync: %v", err)
 	}
+	d.last = r
 	return r
 }
 
@@ -380,14 +388,61 @@ func TestManyDeletionsWaitForYes(t *testing.T) {
 	if st := r.Folders["docs"]; st.State != StateHeld || st.HeldDeletes != 8 || r.DeletedRemote != 0 {
 		t.Fatalf("%+v %+v", r, st)
 	}
+	if st := r.Folders["docs"]; len(st.Held) != 8 || st.Held[0] != (HeldDelete{Path: "f0.txt", In: "here"}) || st.HeldSig == "" {
+		t.Fatalf("held list %+v", st.Held)
+	}
 	if len(e.cloud()) != 8 {
 		t.Fatal("held deletions reached the cloud")
+	}
+	// A yes to another set (the list changed after the page showed it)
+	// carries out nothing.
+	if r := a.sync("docs=0123"); r.DeletedRemote != 0 || r.Folders["docs"].State != StateHeld {
+		t.Fatalf("%+v", r)
 	}
 	if r := a.sync("docs"); r.DeletedRemote != 8 || r.Folders["docs"].State != StateOK {
 		t.Fatalf("%+v", r)
 	}
 	if len(e.cloud()) != 0 {
 		t.Fatal(e.cloud())
+	}
+}
+
+// The held list says where each file was deleted, and one more deletion
+// makes a new set that an approval of the old one does not cover.
+func TestHeldListSaysWhereAndPinsTheSet(t *testing.T) {
+	e := newEnv(t)
+	a := e.device("a")
+	a.Opt.MaxDeletes = 2
+	la := a.folder("docs", R)
+	for i := 0; i < 6; i++ {
+		write(t, la, "f"+itoa(i)+".txt", "x")
+	}
+	a.sync()
+	e.del(R + "/f0.txt")
+	for i := 1; i < 4; i++ {
+		os.Remove(filepath.Join(la, "f"+itoa(i)+".txt"))
+	}
+	r := a.sync()
+	st := r.Folders["docs"]
+	want := []HeldDelete{{"f0.txt", "oros"}, {"f1.txt", "here"}, {"f2.txt", "here"}, {"f3.txt", "here"}}
+	if st.State != StateHeld || st.HeldDeletes != 4 || len(st.Held) != 4 {
+		t.Fatalf("%+v", st)
+	}
+	for i := range want {
+		if st.Held[i] != want[i] {
+			t.Fatalf("held %+v", st.Held)
+		}
+	}
+	old := st.HeldSig
+	os.Remove(filepath.Join(la, "f4.txt"))
+	if r := a.sync("docs=" + old); r.DeletedRemote+r.DeletedLocal != 0 || r.Folders["docs"].HeldDeletes != 5 {
+		t.Fatalf("an old yes carried out a new set: %+v", r)
+	}
+	if r := a.sync("docs"); r.DeletedRemote != 4 || r.DeletedLocal != 1 {
+		t.Fatalf("%+v", r)
+	}
+	if _, err := os.Stat(filepath.Join(la, "f0.txt")); !os.IsNotExist(err) {
+		t.Fatal("f0.txt deleted in orOS stayed here")
 	}
 }
 

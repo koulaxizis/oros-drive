@@ -134,7 +134,7 @@ func (d *Drive) AddFolder(grant, name string) (string, error) {
 
 func (d *Drive) RemoveFolder(id string) error             { return d.s.RemoveFolder(id) }
 func (d *Drive) PauseFolder(id string, paused bool) error { return d.s.PauseFolder(id, paused) }
-func (d *Drive) ApproveDeletes(id string)                 { d.s.ApproveDeletes(id) }
+func (d *Drive) ApproveDeletes(id string) error           { return d.s.ApproveDeletes(id, "") }
 func (d *Drive) SetPaused(paused bool) error              { return d.s.SetPaused(paused) }
 
 // SetPrefs takes app.Prefs as JSON.
