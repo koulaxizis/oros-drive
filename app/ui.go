@@ -310,7 +310,17 @@ func (u *UI) Handler() http.Handler {
 	}
 	folderOp("/api/folders/remove", func(id string, _ bool) error { return u.S.RemoveFolder(id) })
 	folderOp("/api/folders/pause", u.S.PauseFolder)
-	folderOp("/api/folders/approve", func(id string, _ bool) error { u.S.ApproveDeletes(id); return nil })
+	// A folder's held deletions: exactly the set the page listed.
+	api("/api/folders/approve", "POST", func(r *http.Request) (any, error) {
+		var in struct{ ID, Sig string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			return nil, err
+		}
+		if in.Sig == "" {
+			return nil, ErrHeldChanged
+		}
+		return nil, u.S.ApproveDeletes(in.ID, in.Sig)
+	})
 	folderOp("/api/folders/open", func(id string, _ bool) error {
 		for _, p := range u.S.pairs() {
 			if p.ID == id {

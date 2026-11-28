@@ -50,6 +50,7 @@ label.check input { width: auto; }
 .folder .state.ok { color: var(--ok); } .folder .state.warn { color: var(--warn); } .folder .state.bad { color: var(--bad); }
 .folder details { font-size: 13px; color: var(--muted); }
 .folder details li { overflow-wrap: anywhere; }
+.folder details.files ul { max-height: 320px; overflow: auto; margin: 4px 0; padding-left: 18px; }
 .folder .held { background: color-mix(in srgb, var(--warn) 12%, transparent); border-radius: 8px; padding: 8px; margin: 6px 0; }
 .events { list-style: none; margin: 0; padding: 0; font-size: 13px; max-height: 320px; overflow: auto; }
 .events li { padding: 4px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
