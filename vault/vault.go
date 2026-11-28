@@ -223,6 +223,13 @@ func (r *Remote) SetDir(p string, live bool, now time.Time) bool {
 	if r.Dirs == nil {
 		r.Dirs = map[string]DirEntry{}
 	}
+	// A new state is always later than the one it replaces (made and
+	// deleted within the same millisecond, or a clock behind).
+	if ok {
+		if next := cur.Time().Add(time.Millisecond); !now.After(next) {
+			now = next
+		}
+	}
 	e := DirEntry{M: ISO(now)}
 	if !live {
 		e.X = 1

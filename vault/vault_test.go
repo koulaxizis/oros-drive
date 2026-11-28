@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // testdata/v2 and testdata/legacy were written by the real vault.js
@@ -304,5 +305,22 @@ func TestDirStoreRejectsEscapes(t *testing.T) {
 		if _, err := st.Put(k, []byte("x"), Overwrite); err == nil {
 			t.Errorf("key %q accepted", k)
 		}
+	}
+}
+
+// VD-DIR: a folder deleted in the same millisecond it was listed still
+// ends as a tombstone (the new state is later than the old one).
+func TestSetDirAlwaysMovesForward(t *testing.T) {
+	r := &Remote{}
+	now := time.Date(2026, 11, 28, 21, 0, 0, 0, time.UTC)
+	r.SetDir("/internal/A", true, now)
+	r.SetDir("/internal/A", false, now)
+	e := r.Dirs["/internal/A"]
+	if e.Live() || !e.Time().After(now) {
+		t.Fatal(e)
+	}
+	r.SetDir("/internal/A", true, now.Add(-time.Hour)) // a clock behind
+	if !r.LiveDir("/internal/A") || !r.Dirs["/internal/A"].Newer(e, true) {
+		t.Fatal(r.Dirs["/internal/A"])
 	}
 }
