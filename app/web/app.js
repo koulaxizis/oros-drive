@@ -412,10 +412,16 @@ function renderFolders() {
     else if (f.state === "reset") { cls = "bad"; text = t("fReset"); }
     else if (f.state === "error") { cls = "bad"; text = t("fError") + (f.error || ""); }
     else if (f.state === "held") { cls = "warn"; text = ""; }
+    // A pass sending this folder's files now: say so, as the tray does
+    // (the state above is the last finished pass's).
+    var pf = !p.paused && state.syncing && state.progress && state.progress.folders && state.progress.folders[p.id];
+    var sending = pf && pf.filesDone < pf.files;
+    if (sending && (f.state === "ok" || !f.state)) { cls = ""; text = syncText(pf); }
+    else if (!p.paused && !f.state && !f.lastSync && state.syncing) { cls = ""; text = t("stChecking"); sending = true; }
     if (text) {
       var extra = [];
-      if (f.files != null && f.state === "ok") extra.push(f.files === 1 ? t("file1") : t("files", { n: f.files }));
-      if (f.lastSync && f.state === "ok") extra.push(t("lastSync", { t: when(f.lastSync) }));
+      if (f.files != null && f.state === "ok" && !sending) extra.push(f.files === 1 ? t("file1") : t("files", { n: f.files }));
+      if (f.lastSync && f.state === "ok" && !sending) extra.push(t("lastSync", { t: when(f.lastSync) }));
       st.textContent = text + (extra.length ? " · " + extra.join(" · ") : "");
       st.className = "state " + cls;
       li.appendChild(st);
