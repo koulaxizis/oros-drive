@@ -738,6 +738,43 @@ func TestAPassDuringADeleteOrMoveBringsNothingBack(t *testing.T) {
 // Held deletions (Chris 2026-11-27: 748 held, logged every 5 s, with no
 // way to see or answer them): shown with their paths, logged once per
 // set, carried out only when exactly the shown set is approved.
+// DEL-OWN: in this computer's own Drive folder, shortcuts without
+// content and folders leave without the brake (the mirror asked about
+// those files); a file with content there, and files elsewhere, wait.
+func TestOwnDriveShortcutsLeaveWithoutWaiting(t *testing.T) {
+	en := newEnv(t)
+	en.e.MaxDeletes = 2
+	en.e.SetKeep(false, "Drive/pc")
+	en.browser(map[string]string{
+		"Drive/pc/Desktop/a": "a", "Drive/pc/Desktop/b": "b", "Drive/pc/Desktop/Old/c": "c",
+		"Drive/pc/Desktop/read": "r", "Drive/phone/x": "x", "Notes/y": "y", "Notes/z": "z",
+	})
+	en.pass()
+	en.f.read(t, "Drive/pc/Desktop/read")
+	en.browser(nil, "Drive/pc/Desktop/a", "Drive/pc/Desktop/b", "Drive/pc/Desktop/Old/c",
+		"Drive/pc/Desktop/read", "Drive/phone/x", "Notes/y", "Notes/z")
+	rep := en.pass()
+	h := en.e.Held()
+	// the folders outside Drive/pc wait with their files
+	if got := strings.Join(h.Gone, " "); rep.Held != 8 || got != "Drive Drive/pc Drive/pc/Desktop/read Drive/phone Drive/phone/x Notes Notes/y Notes/z" {
+		t.Fatal("waiting:", rep.Held, got)
+	}
+	if got := en.f.names(); got != "Drive/ Drive/pc/ Drive/pc/Desktop/ Drive/pc/Desktop/read Drive/phone/ Drive/phone/x Notes/ Notes/y Notes/z" {
+		t.Fatal(got)
+	}
+	if len(en.f.trashed) != 0 {
+		t.Fatal("nothing with content left:", en.f.trashed)
+	}
+	// with the brake at its default nothing changes for the rest
+	if !en.e.ApproveHeld("gone", h.GoneSig) {
+		t.Fatal(h)
+	}
+	en.pass()
+	if len(en.f.trashed) != 1 {
+		t.Fatal("downloaded content goes to the trash:", en.f.trashed)
+	}
+}
+
 func TestHeldDeletionsAreShownLoggedOnceAndApprovedBySet(t *testing.T) {
 	en := newEnv(t)
 	en.e.MaxDeletes = 2
