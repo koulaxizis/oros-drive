@@ -240,6 +240,37 @@ func (e *Engine) brake(kind, what string, paths []string) bool {
 	return false
 }
 
+// splitOwn takes out of gone what needs no brake (DEL-OWN, Chris
+// 2026-11-29): placeholders without downloaded content, and folders,
+// in this computer's own Drive folder (the SetKeep skip folders,
+// "Drive/<device>"). Those files are the mirrored folders' own: they
+// were deleted there first, or the mirror's own brake holds them
+// there, so a second question here asks about the same files twice.
+// A shortcut keeps nothing (Remove still sends any content that came
+// meanwhile to the trash); a folder goes only once it is empty. Files
+// with content, and everything elsewhere in orOS, still wait.
+func (e *Engine) splitOwn(gone []removal, local map[string]Entry) (free, rest []removal) {
+	e.mu.Lock()
+	own := append([]string(nil), e.keepSkip...)
+	e.mu.Unlock()
+	in := func(rel string) bool {
+		for _, k := range own {
+			if k != "" && strings.HasPrefix(rel, k+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, g := range gone {
+		if in(g.rel) && (g.dir || local[g.rel].Online) {
+			free = append(free, g)
+		} else {
+			rest = append(rest, g)
+		}
+	}
+	return free, rest
+}
+
 // Report says what a pass could not do.
 type Report struct {
 	Held      int      // deletions waiting (more than MaxDeletes at once)
@@ -262,6 +293,7 @@ type KeepReport struct {
 // "/") whose files stay on demand: the computer's own Drive/<device>
 // folder, whose files are already here as mirrored folders. Explorer's
 // "Always keep on this device" and "Free up space" count either way.
+// Shortcuts without content in skip leave without the brake (splitOwn).
 func (e *Engine) SetKeep(on bool, skip ...string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -791,14 +823,18 @@ func (e *Engine) Pass() (Report, error) {
 
 	// Deletions, with the brakes the mirror has: more than MaxDeletes
 	// wait until the person allows exactly that set (ApproveHeld).
-	gonePaths := make([]string, len(gone))
-	for i, g := range gone {
+	// Shortcuts without content in this computer's own Drive folder
+	// leave without waiting (DEL-OWN): they hold nothing.
+	free, braked := e.splitOwn(gone, local)
+	gonePaths := make([]string, len(braked))
+	for i, g := range braked {
 		gonePaths[i] = g.rel
 	}
 	if !e.brake("gone", "%d files deleted in orOS", gonePaths) {
-		rep.Held += len(gone)
-		gone = nil
+		rep.Held += len(braked)
+		braked = nil
 	}
+	gone = append(free, braked...)
 	if !e.brake("lost", "%d files missing here", append([]string(nil), lost...)) {
 		rep.Held += len(lost)
 		lost = nil

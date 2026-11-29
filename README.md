@@ -21,7 +21,7 @@ The app then lives in the tray, as the orOS mark in reverse colours (a gold tile
 - Changes go both ways: new files, edits, renames (as delete + add) and deletions.
 - **The same file changed on both sides:** the computer's version keeps the name, orOS's version is kept beside it as `name (conflict YYYYMMDD-HHMMSS).ext`, on both sides. Deleted on one side but edited on the other: the edit wins.
 - **The first sync of a folder only adds.** Nothing is deleted on either side until both sides have seen a file.
-- **Many deletions at once** (more than 50, adjustable) wait for your yes in the settings page.
+- **Many deletions at once** (more than 50, adjustable) wait for your yes in the settings page. In the Explorer folder, shortcuts without content to this computer's own mirrored files (Drive/<device>) are not asked about twice: the mirrored folder already asked.
 - **A missing folder** (an unplugged disk) pauses that folder; it is never read as "everything was deleted". An empty Vault after a reset stops the mirror instead of rebuilding it.
 - **Files deleted here because they were deleted in orOS** go to the orOS Drive trash (Settings › Open the trash) for 30 days.
 - Files bigger than 4 GB (500 MB on Android; adjustable) stay on this computer and are listed. Lock and temp files (`~$*.docx`, `*.part`, `*.tmp`, `Thumbs.db`, `.DS_Store`) are never mirrored. Names Windows cannot hold (`a:b.txt`) stay in orOS and are listed.
