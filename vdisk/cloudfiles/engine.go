@@ -92,11 +92,26 @@ type Local interface {
 	Dehydrate(rel string) error
 }
 
-// State values for folders: made here ("/") or seen in orOS ("/r").
+// State values for folders: made here ("/"), seen in orOS ("/r"), or
+// seen in orOS's folder list (VD-DIR, "/rl").
 const (
 	dirLocal  = "/"
 	dirRemote = "/r"
+	dirListed = "/rl"
 )
+
+func isDirState(s string) bool { return s == dirLocal || s == dirRemote || s == dirListed }
+
+// dirStateOf is the state of a folder orOS has.
+func dirStateOf(st vdisk.DirState) string {
+	switch {
+	case st.Listed:
+		return dirListed
+	case st.Exists:
+		return dirRemote
+	}
+	return dirLocal
+}
 
 // Engine keeps a Local folder and a Disk the same.
 type Engine struct {
@@ -531,6 +546,17 @@ func (e *Engine) set(rel, v string) {
 }
 
 // forget drops rel and everything under it.
+// filesUnder: orOS has a file inside folder rel.
+func filesUnder(tree map[string]vdisk.Info, rel string) bool {
+	pre := vdisk.Root + "/" + rel + "/"
+	for p, i := range tree {
+		if !i.Dir && strings.HasPrefix(p, pre) {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) forget(rel string) {
 	e.mu.Lock()
 	for k := range e.state {
@@ -672,7 +698,8 @@ func (e *Engine) Pass() (Report, error) {
 		case lok && l.Dir:
 			switch {
 			case !l.Placeholder:
-				// A folder made here.
+				// A folder made here: the manifest lists it (VD-DIR), so
+				// orOS and the other devices get it, empty or not.
 				if err := e.Disk.Mkdir(diskPath(rel)); err != nil && !errors.Is(err, vdisk.ErrExist) {
 					fail(rel, err)
 					continue
@@ -681,31 +708,61 @@ func (e *Engine) Pass() (Report, error) {
 					fail(rel, err)
 					continue
 				}
-				e.set(rel, map[bool]string{true: dirRemote, false: dirLocal}[rok])
+				e.set(rel, dirStateOf(e.Disk.DirListed(diskPath(rel))))
 			case rok:
-				if s != dirRemote {
-					e.set(rel, dirRemote)
+				want := dirRemote
+				if r.Listed {
+					want = dirListed
 				}
-			case s == dirRemote && exists:
-				gone = append(gone, removal{rel, true}) // deleted in orOS
-			default:
-				// Empty folders live on this device only (the manifest
-				// holds files): show it in orOS again after a restart.
+				if s != want {
+					e.set(rel, want)
+				}
+			case (s == dirRemote || s == dirListed) && exists:
+				// Gone from orOS: deleted there, it goes here too when
+				// empty. Only a folder that was in orOS's folder list and
+				// is missing from a manifest without one (an older orOS
+				// rewrote it) is listed again: that says nothing.
+				st := e.Disk.DirListed(diskPath(rel))
+				if st.Deleted || st.Known || s == dirRemote {
+					gone = append(gone, removal{rel, true})
+					continue
+				}
 				if err := e.Disk.Mkdir(diskPath(rel)); err != nil && !errors.Is(err, vdisk.ErrExist) {
 					fail(rel, err)
 				}
-				if !sok {
-					e.set(rel, dirLocal)
+			default:
+				// A folder only this device knows (made before folders
+				// synced, or while the manifest could not be written):
+				// it is listed now, unless orOS deleted it meanwhile
+				// (a tombstone), then it goes here too when empty.
+				if e.Disk.DirListed(diskPath(rel)).Deleted && sok && exists {
+					gone = append(gone, removal{rel, true})
+					continue
 				}
+				if err := e.Disk.Mkdir(diskPath(rel)); err != nil && !errors.Is(err, vdisk.ErrExist) {
+					fail(rel, err)
+				}
+				e.set(rel, dirStateOf(e.Disk.DirListed(diskPath(rel))))
 			}
 
 		case lok:
 			e.passFile(rel, l, r, rok, s, sok, exists, now, &rep, &gone)
 
 		case rok && r.Dir:
-			if sok && (s == dirRemote || s == dirLocal) && !made[rel] {
-				// Deleted here: its files go with it (each one below);
-				// the folder itself is only a name in orOS.
+			if sok && isDirState(s) && !made[rel] {
+				// Deleted here: its files go with it (each one below). A
+				// listed folder with no file in it is taken out of orOS's
+				// folder list (the delete callback did not carry it).
+				if r.Listed && s == dirListed && exists {
+					if st := e.Disk.DirListed(diskPath(rel)); st.Listed && !filesUnder(tree, rel) {
+						if err := e.Disk.Remove(diskPath(rel), true); err != nil && !errors.Is(err, vdisk.ErrNotExist) {
+							fail(rel, err)
+							continue
+						}
+						e.forget(rel)
+						e.logf("deleted-orOS", rel, "")
+					}
+				}
 				continue
 			}
 			if made[rel] {
@@ -720,7 +777,11 @@ func (e *Engine) Pass() (Report, error) {
 				continue
 			}
 			made[rel] = true
-			e.set(rel, dirRemote)
+			if r.Listed {
+				e.set(rel, dirListed)
+			} else {
+				e.set(rel, dirRemote)
+			}
 
 		case rok:
 			if sok && s == r.Hash {
@@ -816,7 +877,7 @@ func (e *Engine) Pass() (Report, error) {
 }
 
 func (e *Engine) passFile(rel string, l Entry, r vdisk.Info, rok bool, s string, sok, exists bool, now time.Time, rep *Report, gone *[]removal) {
-	if sok && (s == dirLocal || s == dirRemote) {
+	if sok && isDirState(s) {
 		sok, s = false, "" // was a folder
 	}
 	upload := !l.Placeholder || !l.InSync

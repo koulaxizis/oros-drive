@@ -28,7 +28,7 @@
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
-const { webcrypto } = require("crypto");
+const { webcrypto, createHash } = require("crypto");
 
 const [cmd, orosDir, storeDir, diskDir, ...rest] = process.argv.slice(2);
 if (!cmd || !orosDir || !storeDir || !diskDir) {
@@ -41,6 +41,9 @@ const dav = process.env.OROS_DAV ? JSON.parse(process.env.OROS_DAV) : null;
 // ---------- the vault folder as a fake Dropbox ----------
 const files = new Map();          // "/vault/<key>" -> { data: Buffer, rev }
 let revN = 0;
+// A revision names the content (like a Dropbox rev, it moves whenever the
+// file changes, also when the Go side wrote it between two runs).
+const revOf = (data) => "js-" + createHash("sha256").update(data).digest("hex").slice(0, 16);
 function walk(dir, base, fn) {
   if (!fs.existsSync(dir)) return;
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -49,7 +52,7 @@ function walk(dir, base, fn) {
     if (e.isDirectory()) walk(p, rel, fn); else fn(rel, p);
   }
 }
-if (!dav) walk(storeDir, "", (rel, p) => files.set("/vault/" + rel, { data: fs.readFileSync(p), rev: "js" + (++revN) }));
+if (!dav) walk(storeDir, "", (rel, p) => { const data = fs.readFileSync(p); files.set("/vault/" + rel, { data, rev: revOf(data) }); });
 
 function response(status, body, headers) {
   const h = new Map(Object.entries(headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
@@ -87,8 +90,9 @@ async function fakeFetch(url, opts) {
     if (mode === "add") conflict = !!cur;
     else if (mode && mode[".tag"] === "update") conflict = !cur || cur.rev !== mode.update;
     if (conflict) return response(409, { error_summary: "path/conflict/file/.." });
-    const rev = "js" + (++revN);
-    files.set(arg.path, { data: await bodyBytes(opts.body), rev });
+    const data = await bodyBytes(opts.body);
+    const rev = revOf(data);
+    files.set(arg.path, { data, rev });
     return response(200, { rev });
   }
   const args = opts.body ? JSON.parse(opts.body) : {};
@@ -107,9 +111,24 @@ async function fakeFetch(url, opts) {
 
 // ---------- the orOS disk as an in-memory orosFS ----------
 const disk = new Map();           // "/internal/a/b" -> Blob
+const dirs = new Set();           // VD-DIR: folders ("/internal/a"), empty ones too
 walk(diskDir, "", (rel, p) => disk.set("/internal/" + rel, new Blob([fs.readFileSync(p)])));
+(function walkDirs(dir, base) {
+  if (!fs.existsSync(dir)) return;
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!e.isDirectory()) continue;
+    const rel = base ? base + "/" + e.name : e.name;
+    dirs.add("/internal/" + rel);
+    walkDirs(path.join(dir, e.name), rel);
+  }
+})(diskDir, "");
 function enoent(p) { const e = new Error("ENOENT " + p); e.code = "ENOENT"; return e; }
-function isDir(p) { const pre = p + "/"; for (const k of disk.keys()) if (k.startsWith(pre)) return true; return false; }
+function isDir(p) {
+  if (dirs.has(p)) return true;
+  const pre = p + "/";
+  for (const k of disk.keys()) if (k.startsWith(pre)) return true;
+  return false;
+}
 const orosFS = {
   ready: async () => {},
   stat: async (p) => {
@@ -124,11 +143,24 @@ const orosFS = {
       const rest = k.slice(pre.length), i = rest.indexOf("/");
       seen.set(i < 0 ? rest : rest.slice(0, i), i >= 0);
     }
+    for (const k of dirs) {
+      if (!k.startsWith(pre)) continue;
+      const rest = k.slice(pre.length), i = rest.indexOf("/");
+      seen.set(i < 0 ? rest : rest.slice(0, i), true);
+    }
+    if (!seen.size && p !== "/internal" && !isDir(p)) throw enoent(p);
     return [...seen].map(([name, dir]) => ({ name, dir }));
   },
+  mkdir: async (p) => { for (let d = p; d && d !== "/internal"; d = d.slice(0, d.lastIndexOf("/"))) dirs.add(d); },
   read: async (p) => { if (!disk.has(p)) { if (isDir(p)) { const e = new Error("EISDIR"); e.code = "EISDIR"; throw e; } throw enoent(p); } return disk.get(p); },
   write: async (p, blob) => { disk.set(p, blob); },
-  rm: async (p) => { if (!disk.delete(p)) throw enoent(p); }
+  rm: async (p) => {
+    if (disk.delete(p)) return;
+    if (!isDir(p)) throw enoent(p);
+    const pre = p + "/";
+    for (const k of [...disk.keys()]) if (k.startsWith(pre)) disk.delete(k);
+    for (const k of [...dirs]) if (k === p || k.startsWith(pre)) dirs.delete(k);
+  }
 };
 
 // ---------- a booted device ----------
@@ -183,6 +215,7 @@ function rmrf(d) { fs.rmSync(d, { recursive: true, force: true }); }
 async function dumpDisk() {
   rmrf(diskDir);
   fs.mkdirSync(diskDir, { recursive: true });
+  for (const d of dirs) fs.mkdirSync(path.join(diskDir, ...d.slice("/internal/".length).split("/")), { recursive: true });
   for (const [p, blob] of disk) {
     const out = path.join(diskDir, ...p.slice("/internal/".length).split("/"));
     fs.mkdirSync(path.dirname(out), { recursive: true });

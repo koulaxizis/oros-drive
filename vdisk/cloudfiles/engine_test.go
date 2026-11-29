@@ -942,3 +942,87 @@ func TestExplorerPinsAreKept(t *testing.T) {
 		t.Fatal("a changed file lost its content")
 	}
 }
+
+// VD-DIR: an empty folder made in the Explorer folder reaches orOS (the
+// manifest lists it), a folder orOS made shows here, and a folder
+// deleted in orOS leaves this folder when it is empty.
+func TestEmptyFoldersTravelBothWays(t *testing.T) {
+	en := newEnv(t)
+	en.browser(map[string]string{"keep.txt": "k"})
+	en.pass()
+	en.f.mkdir("Τεστ από desktop")
+	en.pass()
+	r, err := vault.New(en.store, nil).WithKeys(keys).FetchManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.LiveDir("/internal/Τεστ από desktop") {
+		t.Fatal("not listed for orOS", r.Dirs)
+	}
+	// orOS (another device) makes a folder and deletes this one.
+	other := &vdisk.Disk{Vault: vault.New(en.store, nil).WithKeys(keys), CacheDir: filepath.Join(en.root, "other"), TTL: time.Nanosecond}
+	if err := other.Mkdir("Mockups/Claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Remove("Τεστ από desktop", false); err != nil {
+		t.Fatal(err)
+	}
+	en.pass()
+	names := en.f.names()
+	if !strings.Contains(names, "Mockups/Claude/") {
+		t.Fatal("orOS's folder is not here:", names)
+	}
+	if strings.Contains(names, "Τεστ από desktop") {
+		t.Fatal("deleted in orOS but still here:", names)
+	}
+	if en.vault()["keep.txt"] != "k" {
+		t.Fatal("a file was touched")
+	}
+	// A quiet pass changes nothing.
+	before, _, _ := en.store.Get(vault.ManifestKey)
+	en.pass()
+	after, _, _ := en.store.Get(vault.ManifestKey)
+	if string(before) != string(after) {
+		t.Fatal("a quiet pass wrote the manifest")
+	}
+}
+
+// VD-DIR: a manifest an older orOS rewrote without the folder list
+// removes no folder here (it is listed again), and a listed empty folder
+// deleted here while the app was off leaves orOS's list too.
+func TestOlderWriterAndQuietDeletes(t *testing.T) {
+	en := newEnv(t)
+	en.browser(map[string]string{"keep.txt": "k"})
+	en.f.mkdir("Empty")
+	en.pass()
+	en.pass()
+	// An older orOS writes the manifest with files only.
+	r, err := vault.New(en.store, nil).WithKeys(keys).FetchManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Dirs = nil
+	if err := vault.New(en.store, nil).WithKeys(keys).Commit(r); err != nil {
+		t.Fatal(err)
+	}
+	en.pass()
+	if !strings.Contains(en.f.names(), "Empty/") {
+		t.Fatal("an older writer's manifest removed the folder:", en.f.names())
+	}
+	r, _ = vault.New(en.store, nil).WithKeys(keys).FetchManifest()
+	if !r.LiveDir("/internal/Empty") {
+		t.Fatal("not listed again", r.Dirs)
+	}
+	// Deleted here with no callback (the app was not running).
+	en.f.mu.Lock()
+	delete(en.f.files, "Empty")
+	en.f.mu.Unlock()
+	en.pass()
+	r, _ = vault.New(en.store, nil).WithKeys(keys).FetchManifest()
+	if r.LiveDir("/internal/Empty") {
+		t.Fatal("still listed in orOS", r.Dirs)
+	}
+	if en.vault()["keep.txt"] != "k" {
+		t.Fatal("a file was touched")
+	}
+}

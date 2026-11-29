@@ -63,6 +63,7 @@ type Info struct {
 	Mime   string    `json:"mime,omitempty"`
 	Cached bool      `json:"cached,omitempty"` // downloaded on this device
 	Pinned bool      `json:"pinned,omitempty"` // kept offline (a pin or under one)
+	Listed bool      `json:"listed,omitempty"` // VD-DIR: a folder the manifest lists (or one inside it does)
 }
 
 // Disk is the vault seen as a file system. Safe for concurrent use.
@@ -76,7 +77,7 @@ type Disk struct {
 	mu      sync.Mutex
 	remote  *vault.Remote
 	fetched time.Time
-	dirs    map[string]bool // folders made here that hold no file yet
+	dirs    map[string]bool // folders made here the manifest could not list yet (offline)
 	scratch map[string]scratchFile
 	pins    map[string]bool // offline paths (pins.go); nil until read
 	fetchMu sync.Mutex      // one download at a time per disk
@@ -210,9 +211,10 @@ func (d *Disk) Refresh(force bool) error {
 func (d *Disk) setRemote(r *vault.Remote) {
 	d.mu.Lock()
 	d.remote, d.fetched = r, d.clock()
-	// A folder made here is shown until a file lands in it.
+	// A folder made here is shown until the manifest lists it or a
+	// file lands in it.
 	for dir := range d.dirs {
-		if hasPrefix(r.Files, dir) {
+		if hasPrefix(r.Files, dir) || r.LiveDir(dir) {
 			delete(d.dirs, dir)
 		}
 	}
@@ -238,11 +240,24 @@ func (d *Disk) snapshot() (*vault.Remote, error) {
 	return d.remote, nil
 }
 
+// liveDirUnder: the manifest lists p or a folder inside it (VD-DIR).
+func liveDirUnder(r *vault.Remote, p string) bool {
+	if r.LiveDir(p) {
+		return true
+	}
+	for q, e := range r.Dirs {
+		if e.Live() && strings.HasPrefix(q, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Disk) isDir(r *vault.Remote, p string) bool {
 	if p == Root || d.dirs[p] {
 		return true
 	}
-	return hasPrefix(r.Files, p)
+	return hasPrefix(r.Files, p) || liveDirUnder(r, p)
 }
 
 func (d *Disk) info(p string, e vault.Entry) Info {
@@ -320,6 +335,13 @@ func (d *Disk) List(dir string) ([]Info, error) {
 			add(p, nil)
 		}
 	}
+	for p, e := range r.Dirs {
+		if e.Live() && strings.HasPrefix(p, dir+"/") {
+			if _, isFile := r.Files[p]; !isFile {
+				add(p, nil)
+			}
+		}
+	}
 	for p, sf := range d.scratch {
 		if path.Dir(p) == dir {
 			seen[path.Base(p)] = d.scratchInfo(p, sf)
@@ -368,6 +390,23 @@ func (d *Disk) Tree(force bool) (map[string]Info, bool, error) {
 			out[p] = Info{Path: p, Name: path.Base(p), Dir: true}
 		}
 		addDirs(p)
+	}
+	for p, e := range r.Dirs {
+		if !e.Live() {
+			continue
+		}
+		if i, ok := out[p]; ok && !i.Dir {
+			continue // a file holds the name
+		}
+		addDirs(p)
+		for q := p; q != Root && q != "/" && q != "."; q = path.Dir(q) {
+			i, ok := out[q]
+			if !ok {
+				i = Info{Path: q, Name: path.Base(q), Dir: true}
+			}
+			i.Listed = true
+			out[q] = i
+		}
 	}
 	return out, r.Exists, nil
 }
@@ -585,6 +624,11 @@ func (d *Disk) TempFile() (*os.File, error) {
 // change applies fn to a fresh copy of the manifest and commits it on
 // the revision read, re-reading and re-applying on a refused write.
 func (d *Disk) change(fn func(files map[string]vault.Entry) error) error {
+	return d.changeR(func(w *vault.Remote) error { return fn(w.Files) })
+}
+
+// changeR is change with the whole manifest (files and folders, VD-DIR).
+func (d *Disk) changeR(fn func(w *vault.Remote) error) error {
 	for try := 0; try < 5; try++ {
 		r, err := d.Vault.FetchManifest()
 		if err != nil {
@@ -595,7 +639,8 @@ func (d *Disk) change(fn func(files map[string]vault.Entry) error) error {
 		for p, e := range r.Files {
 			work.Files[p] = e
 		}
-		if err := fn(work.Files); err != nil {
+		work.Dirs = r.CopyDirs()
+		if err := fn(&work); err != nil {
 			d.setRemote(r)
 			return err
 		}
@@ -855,8 +900,12 @@ func (d *Disk) PutReader(p string, src io.Reader, base string) (Info, error) {
 	return d.Put(p, f.Name(), base)
 }
 
-// Mkdir makes an empty folder. The manifest holds files only, so it is
-// shown on this device until a file is put in it.
+// Mkdir makes an empty folder: the manifest lists it (VD-DIR) with its
+// parents that are not listed yet, so it reaches orOS and the other
+// devices, and a deletion of the top folder later removes them all.
+// When the manifest cannot be written now, the folder is shown on this
+// device only until a later Mkdir lists it (the Explorer folder tries
+// again on every pass).
 func (d *Disk) Mkdir(p string) error {
 	if p = Clean(p); p == "" || p == Root {
 		return ErrBadName
@@ -877,11 +926,60 @@ func (d *Disk) Mkdir(p string) error {
 	if _, ok := r.Files[parent]; ok {
 		return ErrNotDir
 	}
+	d.mu.Unlock()
+	err = d.changeR(func(w *vault.Remote) error {
+		if _, ok := w.Files[p]; ok || hasPrefix(w.Files, p) || w.LiveDir(p) {
+			return errUnchanged
+		}
+		now := d.clock()
+		for q := p; q != Root && q != "/" && q != "."; q = path.Dir(q) {
+			if _, ok := w.Files[q]; ok {
+				return ErrNotDir
+			}
+			w.SetDir(q, true, now)
+		}
+		return nil
+	})
+	d.mu.Lock()
+	if err == nil || errors.Is(err, errUnchanged) {
+		delete(d.dirs, p)
+		return nil
+	}
+	if errors.Is(err, ErrNotDir) {
+		return err
+	}
 	if d.dirs == nil {
 		d.dirs = map[string]bool{}
 	}
 	d.dirs[p] = true
 	return nil
+}
+
+// DirState is how the manifest holds a folder (VD-DIR).
+type DirState struct {
+	Exists  bool // listed, or files are in it
+	Listed  bool // the folder list names it (or a folder inside it)
+	Deleted bool // a tombstone and nothing in it
+	Known   bool // the manifest has a folder list at all (false: an older orOS or orOS Drive wrote it, so a missing folder says nothing)
+}
+
+// DirListed reports how the manifest holds folder p.
+func (d *Disk) DirListed(p string) DirState {
+	if p = Clean(p); p == "" || p == Root {
+		return DirState{}
+	}
+	r, err := d.snapshot()
+	if err != nil {
+		return DirState{}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	st := DirState{Listed: liveDirUnder(r, p), Known: r.Dirs != nil}
+	st.Exists = st.Listed || hasPrefix(r.Files, p)
+	if e, ok := r.Dirs[p]; ok && !e.Live() && !st.Exists {
+		st.Deleted = true
+	}
+	return st
 }
 
 // Remove deletes a file, or a folder with everything in it when all is
@@ -905,37 +1003,68 @@ func (d *Disk) Remove(p string, all bool) error {
 	}
 	d.mu.Lock()
 	seen := map[string]string{}
-	if e, ok := r.Files[p]; ok {
-		seen[p] = e.H
+	var listed []string // VD-DIR: folders at or under p the manifest lists
+	_, isFile := r.Files[p]
+	if isFile {
+		seen[p] = r.Files[p].H
 	} else {
 		for q, e := range r.Files {
 			if strings.HasPrefix(q, p+"/") {
 				seen[q] = e.H
 			}
 		}
-		if len(seen) == 0 {
-			ok := d.dirs[p]
-			for q := range d.dirs {
-				if q == p || strings.HasPrefix(q, p+"/") {
-					delete(d.dirs, q)
-				}
+		for q, e := range r.Dirs {
+			if e.Live() && (q == p || strings.HasPrefix(q, p+"/")) {
+				listed = append(listed, q)
 			}
+		}
+		local := d.dirs[p]
+		for q := range d.dirs {
+			if q == p || strings.HasPrefix(q, p+"/") {
+				delete(d.dirs, q)
+			}
+		}
+		if len(seen) == 0 && len(listed) == 0 {
 			d.mu.Unlock()
-			if !ok {
+			if !local && !d.isDir(r, p) {
 				return ErrNotExist
 			}
 			return nil
 		}
-		if !all {
+		if !all && (len(seen) > 0 || len(listed) > 1 || (len(listed) == 1 && listed[0] != p)) {
 			d.mu.Unlock()
 			return ErrNotEmpty
 		}
 	}
 	d.mu.Unlock()
-	return d.change(func(files map[string]vault.Entry) error {
+	return d.changeR(func(w *vault.Remote) error {
+		now := d.clock()
 		for q, h := range seen {
-			if cur, ok := files[q]; ok && cur.H == h {
-				delete(files, q)
+			if cur, ok := w.Files[q]; ok && cur.H == h {
+				delete(w.Files, q)
+			}
+		}
+		for _, q := range listed {
+			// A folder that holds a file put there since stays.
+			if !hasPrefix(w.Files, q) {
+				w.SetDir(q, false, now)
+			}
+		}
+		if !isFile && !hasPrefix(w.Files, p) {
+			// Its name is gone here even if it was never listed: a
+			// tombstone, so the empty folder goes on the other devices
+			// too (orOS keeps a folder whose files were deleted).
+			if _, ok := w.Dirs[p]; !ok {
+				if w.Dirs == nil {
+					w.Dirs = map[string]vault.DirEntry{}
+				}
+				w.Dirs[p] = vault.DirEntry{M: vault.ISO(now), X: 1}
+			}
+		}
+		if isFile {
+			// The folder this file was in stays a folder (VD-DIR).
+			if dir := path.Dir(p); dir != Root && !hasPrefix(w.Files, dir) && !liveDirUnder(w, dir) {
+				w.SetDir(dir, true, now)
 			}
 		}
 		return nil
@@ -1005,8 +1134,8 @@ func (d *Disk) Rename(from, to string) error {
 		d.mu.Unlock()
 		return ErrNotExist
 	}
-	if isDir && !hasPrefix(r.Files, from) {
-		// Only a folder made here: rename it here.
+	if isDir && !hasPrefix(r.Files, from) && !liveDirUnder(r, from) {
+		// Only a folder made here (not listed yet): rename it here.
 		for q := range d.dirs {
 			if q == from || strings.HasPrefix(q, from+"/") {
 				delete(d.dirs, q)
@@ -1017,7 +1146,8 @@ func (d *Disk) Rename(from, to string) error {
 		return nil
 	}
 	d.mu.Unlock()
-	return d.change(func(files map[string]vault.Entry) error {
+	return d.changeR(func(w *vault.Remote) error {
+		files := w.Files
 		if isFile {
 			e, ok := files[from]
 			if !ok {
@@ -1033,7 +1163,7 @@ func (d *Disk) Rename(from, to string) error {
 		if _, ok := files[to]; ok {
 			return ErrNotDir
 		}
-		if hasPrefix(files, to) {
+		if hasPrefix(files, to) || liveDirUnder(w, to) {
 			return ErrNotEmpty
 		}
 		moved := false
@@ -1044,8 +1174,27 @@ func (d *Disk) Rename(from, to string) error {
 				moved = true
 			}
 		}
+		// VD-DIR: the listed folders move too (a tombstone at the old
+		// name, the folder at the new one), and the folder itself is
+		// listed at its new name so it stays there even when empty.
+		now := d.clock()
+		var dirs []string
+		for q, e := range w.Dirs {
+			if e.Live() && (q == from || strings.HasPrefix(q, from+"/")) {
+				dirs = append(dirs, q)
+			}
+		}
+		for _, q := range dirs {
+			w.SetDir(q, false, now)
+			w.SetDir(to+strings.TrimPrefix(q, from), true, now)
+			moved = true
+		}
 		if !moved {
 			return ErrNotExist
+		}
+		w.SetDir(to, true, now)
+		if _, ok := w.Dirs[from]; !ok {
+			w.Dirs[from] = vault.DirEntry{M: vault.ISO(now), X: 1}
 		}
 		return nil
 	})
