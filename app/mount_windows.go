@@ -38,9 +38,9 @@ func (s *Service) syncMount() {
 	if s.vkey == nil || s.store() == nil || s.signal != "" { // SOS-1: no disk while the cloud holds a signal
 		want = ""
 	}
-	// The computer's own Drive folder is here already (its mirrored
-	// folders): it stays on demand in the full copy.
-	keepSkip := []string{"Drive/" + s.settings.Device}
+	// The computer's own Drive folder and every mirrored folder's orOS
+	// folder are here already: they stay on demand (KEEP-OWN).
+	keepSkip := ownFolders(*s.settings)
 	if s.mnt.srv != nil && s.mnt.path == want && s.diskKey == s.vkey {
 		if srv, ok := s.mnt.srv.(*cloudfiles.Server); ok {
 			srv.SetKeep(s.settings.MountKeep, keepSkip...)
