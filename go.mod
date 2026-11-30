@@ -1,6 +1,6 @@
 module github.com/koulaxizis/oros-drive
 
-go 1.24.0
+go 1.25.0
 
 toolchain go1.26.11
 
@@ -10,7 +10,7 @@ require (
 	github.com/hanwen/go-fuse/v2 v2.9.0
 	github.com/zalando/go-keyring v0.2.6
 	golang.org/x/mobile v0.0.0-20260209203831-923679eb55af
-	golang.org/x/sys v0.41.0
+	golang.org/x/sys v0.44.0
 	golang.org/x/term v0.32.0
 )
 
