@@ -90,6 +90,9 @@ type Local interface {
 	// Dehydrate drops the downloaded content of an in-sync placeholder
 	// (it stays in orOS); ErrChanged when it is not in sync.
 	Dehydrate(rel string) error
+	// Unpin clears Explorer's "Always keep on this device" on rel
+	// (KEEP-OWN): only the choice changes, never the content.
+	Unpin(rel string) error
 }
 
 // State values for folders: made here ("/"), seen in orOS ("/r"), or
@@ -287,6 +290,9 @@ type KeepReport struct {
 	Bytes   int64 `json:"bytes"`             // their size
 	Fetched int   `json:"fetched,omitempty"` // downloaded in this pass
 	NoSpace bool  `json:"noSpace,omitempty"` // stopped: the disk is nearly full
+	// Unpinned: "Always keep on this device" cleared in this computer's
+	// own Drive folder in this pass (KEEP-OWN).
+	Unpinned int `json:"unpinned,omitempty"`
 }
 
 // SetKeep turns the full copy on or off (true: something changed). skip names folders (relative,
@@ -332,6 +338,47 @@ func (e *Engine) keepPass(local map[string]Entry, remote map[string]vdisk.Info, 
 	state := e.snapshotState()
 	now := e.now()
 	rep.Keep.On = on
+	own := func(rel string) bool {
+		for _, k := range skip {
+			if k != "" && (rel == k || strings.HasPrefix(rel, k+"/")) {
+				return true
+			}
+		}
+		return false
+	}
+	// KEEP-OWN (Chris 2026-11-30): this computer's own Drive folder is
+	// never downloaded on its own, whatever Explorer was told for it or
+	// above it. Its files are already here, in the mirrored folders, so
+	// a copy here would only fill the disk a second time (and loop the
+	// PC's files back onto the PC). "Always keep on this device" there
+	// (set on the orOS folder and passed down by Explorer, or inherited
+	// by new shortcuts) is cleared, and what any choice downloaded there
+	// is freed again. Opening a file still downloads it on demand, and
+	// a file opened like that stays as it is.
+	chosen := map[string]bool{} // files Explorer had a choice for
+	var unpin []string
+	for rel, l := range local {
+		if !own(rel) || !l.Placeholder || !l.InSync {
+			continue
+		}
+		if l.Pin > 0 {
+			unpin = append(unpin, rel)
+		}
+		if !l.Dir && pinOf(local, rel) != 0 {
+			chosen[rel] = true
+		}
+	}
+	sort.Strings(unpin)
+	for _, rel := range unpin {
+		if err := e.Local.Unpin(rel); err != nil && !errors.Is(err, os.ErrNotExist) {
+			e.logf("error", rel, "unpin: "+err.Error())
+			continue
+		}
+		l := local[rel]
+		l.Pin = 0
+		local[rel] = l
+		rep.Keep.Unpinned++
+	}
 	var want []string
 	for rel, l := range local {
 		if l.Dir || !l.Placeholder || !l.InSync {
@@ -342,6 +389,12 @@ func (e *Engine) keepPass(local map[string]Entry, remote map[string]vdisk.Info, 
 			continue
 		}
 		pin := pinOf(local, rel)
+		if own(rel) {
+			if !chosen[rel] {
+				continue
+			}
+			pin = -1
+		}
 		if pin < 0 {
 			if !l.Online {
 				switch err := e.Local.Dehydrate(rel); {
@@ -355,20 +408,8 @@ func (e *Engine) keepPass(local map[string]Entry, remote map[string]vdisk.Info, 
 		if !l.Online {
 			continue
 		}
-		if pin == 0 {
-			if !on {
-				continue
-			}
-			skipped := false
-			for _, k := range skip {
-				if rel == k || strings.HasPrefix(rel, k+"/") {
-					skipped = true
-					break
-				}
-			}
-			if skipped {
-				continue
-			}
+		if pin == 0 && !on {
+			continue
 		}
 		want = append(want, rel)
 		rep.Keep.Waiting++

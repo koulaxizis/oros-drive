@@ -166,6 +166,19 @@ func (f *fake) Dehydrate(rel string) error {
 	return nil
 }
 
+func (f *fake) Unpin(rel string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	x, ok := f.files[rel]
+	if !ok {
+		return os.ErrNotExist
+	}
+	if x.pin > 0 {
+		x.pin = 0
+	}
+	return nil
+}
+
 func (f *fake) setPin(rel string, pin int8) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -874,6 +887,71 @@ func TestKeepDownloadsEverythingButSkipped(t *testing.T) {
 	en.pass()
 	if en.f.hydrated("d.md") || !en.f.hydrated("Docs/a.txt") {
 		t.Fatal("off changed what is here")
+	}
+}
+
+// KEEP-OWN: "Always keep on this device" on the whole orOS folder (or
+// inside the computer's own Drive folder) never downloads that folder:
+// its files are on this computer already, in the mirrored folders. The
+// pin is cleared there and what it downloaded is freed; a file opened
+// on demand stays.
+func TestOwnDriveFolderIsNeverDownloaded(t *testing.T) {
+	en := newEnv(t)
+	en.browser(map[string]string{"Docs/a.txt": "alpha",
+		"Drive/pc/Documents/x.txt": "mirrored", "Drive/pc/Documents/sub/y.txt": "y",
+		"Drive/pc/Music/open.mp3": "opened", "Drive/phone/z.txt": "other device"})
+	en.pass()
+	en.e.SetKeep(true, "Drive/pc")
+	en.f.read(t, "Drive/pc/Music/open.mp3") // opened from Explorer: downloads on demand
+	// Explorer passes "Always keep" down to everything under the folder.
+	en.f.mu.Lock()
+	for _, x := range en.f.files {
+		x.pin = 1
+	}
+	en.f.mu.Unlock()
+	rep := en.pass()
+	for _, rel := range []string{"Docs/a.txt", "Drive/phone/z.txt"} {
+		if !en.f.hydrated(rel) {
+			t.Fatal("not downloaded:", rel)
+		}
+	}
+	for _, rel := range []string{"Drive/pc/Documents/x.txt", "Drive/pc/Documents/sub/y.txt", "Drive/pc/Music/open.mp3"} {
+		if en.f.hydrated(rel) {
+			t.Fatal("the computer's own Drive folder was downloaded:", rel)
+		}
+	}
+	if rep.Keep.Unpinned == 0 || en.f.files["Drive/pc/Documents"].pin != 0 || en.f.files["Drive/pc/Documents/x.txt"].pin != 0 {
+		t.Fatal("the pin stayed in the own folder", rep.Keep)
+	}
+	if en.f.files["Docs/a.txt"].pin != 1 || en.f.files["Drive/phone/z.txt"].pin != 1 {
+		t.Fatal("a pin outside the own folder was changed")
+	}
+	// A pin only above it (the Drive folder) still downloads nothing there.
+	en.f.setPin("Drive", 1)
+	en.pass()
+	if en.f.hydrated("Drive/pc/Documents/x.txt") {
+		t.Fatal("downloaded under a pin above the own folder")
+	}
+	// Opened on demand with no choice made: it stays, and still opens.
+	en.f.setPin("Drive", 0)
+	if en.f.read(t, "Drive/pc/Documents/x.txt") != "mirrored" {
+		t.Fatal("does not open")
+	}
+	en.pass()
+	en.pass()
+	if !en.f.hydrated("Drive/pc/Documents/x.txt") {
+		t.Fatal("a file opened on demand was freed")
+	}
+	// A file changed here keeps its content, whatever was chosen.
+	en.f.setPin("Drive/pc/Documents/sub/y.txt", 1)
+	en.f.mu.Lock()
+	y := en.f.files["Drive/pc/Documents/sub/y.txt"]
+	y.inSync, y.data = false, []byte("changed here")
+	en.f.mu.Unlock()
+	en.e.Settle = time.Hour
+	en.pass()
+	if !en.f.hydrated("Drive/pc/Documents/sub/y.txt") {
+		t.Fatal("a changed file lost its content")
 	}
 }
 
