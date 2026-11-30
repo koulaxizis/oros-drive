@@ -481,6 +481,20 @@ func (w *winLocal) Dehydrate(rel string) error {
 	return hrErr(callProc(procDehydrate, uintptr(h), 0, ^uintptr(0), 0, 0))
 }
 
+// Unpin clears the pinned attribute ("Always keep on this device"),
+// the way attrib -p does; the content and the placeholder stay.
+func (w *winLocal) Unpin(rel string) error {
+	p := utf16(long(w.abs(rel)))
+	attrs, err := windows.GetFileAttributes(p)
+	if err != nil {
+		return err
+	}
+	if attrs&attrPinned == 0 {
+		return nil
+	}
+	return windows.SetFileAttributes(p, attrs&^attrPinned)
+}
+
 // freeSpace is the free space of the folder's disk for this user.
 func (w *winLocal) freeSpace() (int64, error) {
 	var free, total, all uint64

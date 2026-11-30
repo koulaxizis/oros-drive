@@ -264,6 +264,23 @@ func TestExplorerFolderKeep(t *testing.T) {
 	if !dehydrated(t, filepath.Join(dir, "Drive", "pc", "x.txt")) {
 		t.Fatal("the own Drive folder was downloaded")
 	}
+	// KEEP-OWN: "Always keep on this device" in the own Drive folder is
+	// cleared and downloads nothing.
+	own := filepath.Join(dir, "Drive", "pc", "x.txt")
+	oa, err := windows.GetFileAttributes(utf16(long(own)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetFileAttributes(utf16(long(own)), oa|attrPinned); err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	if !dehydrated(t, own) {
+		t.Fatal("a pin downloaded the own Drive folder")
+	}
+	if oa, err = windows.GetFileAttributes(utf16(long(own))); err != nil || oa&attrPinned != 0 {
+		t.Fatalf("the pin stayed: %x %v", oa, err)
+	}
 	// Explorer's "Free up space" on the file.
 	attrs, err := windows.GetFileAttributes(utf16(long(a)))
 	if err != nil {
