@@ -39,11 +39,13 @@ func (s *Service) syncMount() {
 		want = ""
 	}
 	// The computer's own Drive folder and every mirrored folder's orOS
-	// folder are here already: they stay on demand (KEEP-OWN).
+	// folder are here already: this folder does not show them
+	// (HIDE-OWN), and the full copy never downloads them (KEEP-OWN).
 	keepSkip := ownFolders(*s.settings)
 	if s.mnt.srv != nil && s.mnt.path == want && s.diskKey == s.vkey {
 		if srv, ok := s.mnt.srv.(*cloudfiles.Server); ok {
 			srv.SetKeep(s.settings.MountKeep, keepSkip...)
+			srv.SetHide(keepSkip...)
 		}
 		return
 	}
@@ -71,6 +73,7 @@ func (s *Service) syncMount() {
 		TrashDir:  trash,
 		Keep:      s.settings.MountKeep,
 		KeepSkip:  keepSkip,
+		Hide:      keepSkip, // HIDE-OWN: not shown here at all
 		Logf: func(kind, rel, detail string) {
 			// Never wait for s.mu here: a pass can run while it is held.
 			go s.addEvent(mirror.Event{Time: time.Now(), Kind: kind, Folder: "orOS", Path: rel, Detail: detail})

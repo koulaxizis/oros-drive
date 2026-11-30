@@ -296,4 +296,20 @@ func TestExplorerFolderKeep(t *testing.T) {
 	if b, err := os.ReadFile(a); err != nil || string(b) != "alpha" {
 		t.Fatalf("%q %v", b, err) // still opens from orOS
 	}
+	// HIDE-OWN: the own Drive folder leaves this folder, and only here.
+	srv.e.SetHide("Drive/pc")
+	rep = sync()
+	if _, err := os.Lstat(filepath.Join(dir, "Drive", "pc")); !os.IsNotExist(err) {
+		t.Fatalf("the own Drive folder is still shown: %v %+v", err, rep)
+	}
+	if _, err := os.Stat(a); err != nil {
+		t.Fatal("another folder left too:", err)
+	}
+	r, err := vault.New(en.store, nil).WithKeys(keys).FetchManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.Files["/internal/Drive/pc/x.txt"]; !ok {
+		t.Fatal("deleted in orOS")
+	}
 }
