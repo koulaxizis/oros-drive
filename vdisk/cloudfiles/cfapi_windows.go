@@ -743,6 +743,8 @@ type Options struct {
 	// KeepSkip folders.
 	Keep     bool
 	KeepSkip []string
+	// Hide: folders not shown at all (Engine.SetHide, HIDE-OWN).
+	Hide []string
 }
 
 // Server is a connected folder.
@@ -833,6 +835,7 @@ func Mount(d *vdisk.Disk, dir string, opt Options) (*Server, error) {
 		kick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}),
 	}
 	s.e.SetKeep(opt.Keep, opt.KeepSkip...)
+	s.e.SetHide(opt.Hide...)
 	serversMu.Lock()
 	nextID++
 	s.id = nextID
@@ -910,6 +913,18 @@ func (s *Server) Status() (Report, error) {
 // pass soon.
 func (s *Server) SetKeep(on bool, skip ...string) {
 	if !s.e.SetKeep(on, skip...) {
+		return
+	}
+	select {
+	case s.kick <- struct{}{}:
+	default:
+	}
+}
+
+// SetHide changes the hidden folders (Engine.SetHide); a change runs
+// a pass soon.
+func (s *Server) SetHide(paths ...string) {
+	if !s.e.SetHide(paths...) {
 		return
 	}
 	select {

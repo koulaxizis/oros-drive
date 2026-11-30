@@ -139,6 +139,7 @@ type Engine struct {
 	mu       sync.Mutex
 	keep     bool
 	keepSkip []string             // rel folders Keep leaves on demand
+	hide     []string             // rel folders not shown here at all (HIDE-OWN)
 	keepErr  map[string]time.Time // a download that failed waits a while
 	loaded   bool
 	dirty    bool
@@ -281,6 +282,7 @@ type Report struct {
 	Skipped   []string // names the folder cannot hold, or file/folder clashes
 	Errors    []string
 	Keep      KeepReport
+	Hidden    int // shortcuts and folders of hidden folders that left here (HIDE-OWN)
 }
 
 // KeepReport is the full copy's progress (KEEP-1).
@@ -310,6 +312,111 @@ func (e *Engine) SetKeep(on bool, skip ...string) bool {
 	e.keep = on
 	e.keepSkip = append([]string(nil), skip...)
 	return !same
+}
+
+// ErrHidden refuses a move into or out of a hidden folder (HIDE-OWN).
+var ErrHidden = errors.New("this computer's own folder is not shown here")
+
+// SetHide names folders (relative, "/") that this folder does not show
+// at all (HIDE-OWN, Chris 2026-11-30): the computer's own folders,
+// whose files are here already in the mirrored folders. orOS keeps
+// them; here their shortcuts leave quietly (see hidePass). true:
+// something changed.
+func (e *Engine) SetHide(paths ...string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	same := len(e.hide) == len(paths)
+	for i := 0; same && i < len(paths); i++ {
+		same = e.hide[i] == paths[i]
+	}
+	e.hide = append([]string(nil), paths...)
+	return !same
+}
+
+// hidden: rel is a hidden folder or inside one.
+func (e *Engine) hidden(rel string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return under(e.hide, rel)
+}
+
+func under(dirs []string, rel string) bool {
+	for _, k := range dirs {
+		if k != "" && (rel == k || strings.HasPrefix(rel, k+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
+// hidePass takes the hidden folders out of this pass (HIDE-OWN): orOS's
+// files there are not shown, and what is here is never uploaded nor
+// deleted in orOS. Only this computer's own shortcuts leave: an in-sync
+// placeholder (its downloaded content is dropped first, it is in orOS)
+// and then the emptied placeholder folders. A file made or changed
+// here stays as it is, listed under Skipped. Nothing in orOS changes.
+func (e *Engine) hidePass(local map[string]Entry, remote map[string]vdisk.Info, rep *Report) {
+	e.mu.Lock()
+	hide := append([]string(nil), e.hide...)
+	e.mu.Unlock()
+	if len(hide) == 0 {
+		return
+	}
+	for rel := range remote {
+		if under(hide, rel) {
+			delete(remote, rel)
+		}
+	}
+	var dirs []string
+	for rel, l := range local {
+		if !under(hide, rel) {
+			continue
+		}
+		delete(local, rel)
+		if l.Dir {
+			if l.Placeholder {
+				dirs = append(dirs, rel)
+			}
+			continue
+		}
+		if !l.Placeholder || !l.InSync {
+			rep.Skipped = append(rep.Skipped, rel)
+			continue
+		}
+		if !l.Online {
+			if err := e.Local.Dehydrate(rel); err != nil {
+				if errors.Is(err, ErrChanged) {
+					rep.Skipped = append(rep.Skipped, rel)
+				}
+				continue // open in a program: next pass
+			}
+		}
+		switch err := e.Local.Remove(rel, false); {
+		case err == nil:
+			rep.Hidden++
+		case errors.Is(err, ErrChanged):
+			rep.Skipped = append(rep.Skipped, rel)
+		case errors.Is(err, ErrBusy), errors.Is(err, os.ErrNotExist):
+		default:
+			e.logf("error", rel, "hide: "+err.Error())
+		}
+	}
+	// Deepest first, so a folder is empty when its turn comes; a
+	// folder that still holds something stays.
+	sort.Slice(dirs, func(i, j int) bool {
+		if a, b := strings.Count(dirs[i], "/"), strings.Count(dirs[j], "/"); a != b {
+			return a > b
+		}
+		return dirs[i] > dirs[j]
+	})
+	for _, rel := range dirs {
+		if e.Local.Remove(rel, true) == nil {
+			rep.Hidden++
+		}
+	}
+	for _, k := range hide {
+		e.forget(k)
+	}
 }
 
 // pinOf is the nearest choice made in Explorer for rel or a folder
@@ -675,6 +782,7 @@ func (e *Engine) Pass() (Report, error) {
 		leaving = append(leaving, rel)
 	}
 	e.mu.Unlock()
+	e.hidePass(local, remote, &rep)
 	isLeaving := func(rel string) bool {
 		for _, k := range leaving {
 			if rel == k || strings.HasPrefix(rel, k+"/") {
@@ -1032,8 +1140,8 @@ func (e *Engine) OnDelete(rel string) error {
 	if err := e.load(); err != nil {
 		return err
 	}
-	if !e.syncable(rel) {
-		return nil
+	if !e.syncable(rel) || e.hidden(rel) {
+		return nil // HIDE-OWN: leaving here never deletes in orOS
 	}
 	err := e.Disk.Remove(diskPath(rel), true)
 	if err != nil && !errors.Is(err, vdisk.ErrNotExist) {
@@ -1061,6 +1169,14 @@ func (e *Engine) OnRename(from, to string, fromIn, toIn bool) error {
 	}
 	fromOK := fromIn && e.syncable(from)
 	toOK := toIn && e.syncable(to)
+	if hf, ht := fromOK && e.hidden(from), toOK && e.hidden(to); hf || ht {
+		if hf && (ht || !toIn) {
+			return nil // within it, or to the Recycle Bin: here only
+		}
+		// HIDE-OWN: a hidden folder is not shown here, so nothing moves
+		// into or out of it: Windows refuses the move and both stay.
+		return ErrHidden
+	}
 	switch {
 	case fromOK && toOK:
 		err := e.Disk.Rename(diskPath(from), diskPath(to))

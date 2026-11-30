@@ -955,6 +955,60 @@ func TestOwnDriveFolderIsNeverDownloaded(t *testing.T) {
 	}
 }
 
+// HIDE-OWN: the computer's own folders are not shown in the Explorer
+// folder at all. Their shortcuts leave quietly (downloaded content is
+// dropped first, not sent to the trash), a file made here stays, and
+// nothing changes in orOS.
+func TestOwnFoldersAreNotShown(t *testing.T) {
+	en := newEnv(t)
+	en.browser(map[string]string{"Drive/pc/Documents/x.txt": "mirrored", "Drive/pc/Music/m.mp3": "music",
+		"Drive/phone/y.txt": "other device", "Notes/n.txt": "n"})
+	en.pass()
+	en.f.read(t, "Drive/pc/Music/m.mp3") // downloaded on demand
+	en.f.write("Drive/pc/Documents/new.txt", "made here")
+	en.e.SetHide("Drive/pc")
+	rep := en.pass()
+	en.pass()
+	if got := en.f.names(); got != "Drive/ Drive/pc/ Drive/pc/Documents/ Drive/pc/Documents/new.txt Drive/phone/ Drive/phone/y.txt Notes/ Notes/n.txt" {
+		t.Fatal(got)
+	}
+	if rep.Hidden != 3 || len(en.f.trashed) != 0 {
+		t.Fatal("hidden", rep.Hidden, "trashed", en.f.trashed)
+	}
+	if !strings.Contains(strings.Join(rep.Skipped, " "), "Drive/pc/Documents/new.txt") {
+		t.Fatal("the file made here is not listed", rep.Skipped)
+	}
+	v := en.vault()
+	if v["Drive/pc/Documents/x.txt"] != "mirrored" || v["Drive/pc/Music/m.mp3"] != "music" || v["Drive/pc/Documents/new.txt"] != "" {
+		t.Fatal("orOS changed", v)
+	}
+	// A new file in orOS under the hidden folder does not show here.
+	en.browser(map[string]string{"Drive/pc/Pictures/p.jpg": "p"})
+	en.pass()
+	if _, ok := en.f.files["Drive/pc/Pictures/p.jpg"]; ok {
+		t.Fatal("shown")
+	}
+	// Deleting what is left here never deletes in orOS; a move into
+	// the hidden folder is refused.
+	en.f.del(t, "Drive/pc/Documents/new.txt")
+	if err := en.e.OnRename("Notes/n.txt", "Drive/pc/Documents/n.txt", true, true); err != ErrHidden {
+		t.Fatal("move into a hidden folder:", err)
+	}
+	en.pass()
+	if v := en.vault(); v["Drive/pc/Documents/x.txt"] != "mirrored" || v["Notes/n.txt"] != "n" {
+		t.Fatal("orOS changed", v)
+	}
+	// Shown again when the folder is no longer hidden.
+	en.e.SetHide()
+	en.pass()
+	if _, ok := en.f.files["Drive/pc/Documents/x.txt"]; !ok {
+		t.Fatal("not shown again")
+	}
+	if v := en.vault(); v["Drive/pc/Documents/x.txt"] != "mirrored" {
+		t.Fatal("orOS changed", v)
+	}
+}
+
 func TestKeepBatchesAndStopsBeforeTheDiskIsFull(t *testing.T) {
 	en := newEnv(t)
 	en.browser(map[string]string{"a": "1111", "b": "2222", "c": "3333"})
