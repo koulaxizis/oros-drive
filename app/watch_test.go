@@ -19,8 +19,9 @@ func TestWatcherLetsFoldersWithSubfoldersGo(t *testing.T) {
 	w := newWatcher([]mirror.Pair{{ID: "x", Local: root}})
 	defer w.Close()
 	time.Sleep(200 * time.Millisecond)
-	if err := os.RemoveAll(filepath.Join(root, "GitHub")); err != nil {
-		t.Fatalf("deleting a folder with subfolders while watched: %v", err)
+	// Explorer's Delete moves the folder to the Recycle Bin: a rename.
+	if err := os.Rename(filepath.Join(root, "GitHub"), filepath.Join(root, "Moved")); err != nil {
+		t.Fatalf("moving a folder with subfolders while watched: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "GitHub")); !os.IsNotExist(err) {
 		t.Fatalf("the folder is still there after its deletion (held open?): %v", err)
