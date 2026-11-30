@@ -964,12 +964,20 @@ func (s *Service) pairs() []mirror.Pair {
 	return append([]mirror.Pair{}, s.settings.Folders...)
 }
 
+// watchRoots lists the folders the watcher covers now (none while
+// everything is paused, so a pause lets go of every folder).
+func (s *Service) watchRoots() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return watchRoots(s.settings.Folders, s.settings.Paused)
+}
+
 // Run is the background loop: a pass when a mirrored folder changes
 // (after a short quiet time), when the vault moves (checked every 30
 // seconds), every 10 minutes anyway, and on Kick. Failures back off
 // up to 10 minutes.
 func (s *Service) Run(ctx context.Context) {
-	w := newWatcher(s.pairs())
+	w := newWatcher(s.watchRoots())
 	defer w.Close()
 	poll := time.NewTicker(30 * time.Second)
 	defer poll.Stop()
@@ -1008,7 +1016,7 @@ func (s *Service) Run(ctx context.Context) {
 			run()
 		case <-s.changed:
 			w.Close()
-			w = newWatcher(s.pairs())
+			w = newWatcher(s.watchRoots())
 			s.syncMount()
 		case <-w.Events():
 			run()
