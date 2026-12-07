@@ -28,6 +28,8 @@ var T = {
     foldersIntro: "Each folder appears in orOS under Files › orOS Drive › {device}. Changes go both ways.",
     folderPath: "Folder on this computer", folderName: "Name in orOS (optional)", browse: "Browse…", addBtn: "Add folder",
     added: "Added. The first sync only adds files; nothing is deleted on either side.",
+    noFit: "This folder holds {size} in {n} files, but {cloud} has only {free} free (of {total}). It was not added, so nothing starts uploading. Free some space in {cloud}, or add it anyway (files already there do not count twice). The largest files:",
+    addAnyway: "Add anyway",
     none: "No folders yet.",
     fOk: "Up to date", fPaused: "Paused", fMissing: "The folder is missing (an unplugged disk?). Nothing is changed until it is back.",
     fReset: "The vault in {cloud} is empty although this folder was synced. Nothing was deleted here. Check orOS, then remove and add the folder again to start over.",
@@ -120,6 +122,8 @@ var T = {
     foldersIntro: "Κάθε φάκελος εμφανίζεται στο orOS στα Αρχεία › orOS Drive › {device}. Οι αλλαγές πάνε και προς τις δύο μεριές.",
     folderPath: "Φάκελος σε αυτόν τον υπολογιστή", folderName: "Όνομα στο orOS (προαιρετικό)", browse: "Αναζήτηση…", addBtn: "Προσθήκη φακέλου",
     added: "Προστέθηκε. Ο πρώτος συγχρονισμός μόνο προσθέτει αρχεία· τίποτα δεν σβήνεται σε καμία μεριά.",
+    noFit: "Ο φάκελος έχει {size} σε {n} αρχεία, αλλά το {cloud} έχει μόνο {free} ελεύθερα (από {total}). Δεν προστέθηκε, οπότε δεν ξεκινά κανένα ανέβασμα. Ελευθέρωσε χώρο στο {cloud} ή πρόσθεσέ τον έτσι κι αλλιώς (όσα αρχεία είναι ήδη εκεί δεν μετρούν δύο φορές). Τα μεγαλύτερα αρχεία:",
+    addAnyway: "Προσθήκη έτσι κι αλλιώς",
     none: "Δεν υπάρχουν φάκελοι ακόμα.",
     fOk: "Ενημερωμένος", fPaused: "Σε παύση", fMissing: "Ο φάκελος λείπει (αποσυνδεδεμένος δίσκος;). Δεν αλλάζει τίποτα μέχρι να επιστρέψει.",
     fReset: "Το Vault στο {cloud} είναι άδειο, ενώ αυτός ο φάκελος είχε συγχρονιστεί. Δεν σβήστηκε τίποτα εδώ. Έλεγξε το orOS και μετά αφαίρεσε και πρόσθεσε ξανά τον φάκελο για να ξεκινήσει από την αρχή.",
@@ -218,7 +222,7 @@ function api(path, body) {
   };
   return fetch("/api/" + path, opts).then(function (r) {
     return r.json().then(function (j) {
-      if (!r.ok) throw new Error(j.error || r.statusText);
+      if (!r.ok) { var e = new Error(j.error || r.statusText); e.data = j; throw e; }
       return j;
     });
   });
@@ -597,12 +601,25 @@ document.addEventListener("DOMContentLoaded", function () {
   $("picker").addEventListener("close", function () {
     if ($("picker").returnValue === "ok" && pickPath) $("add-path").value = pickPath;
   });
-  $("form-add").onsubmit = function (ev) {
-    ev.preventDefault();
-    api("folders/add", { path: $("add-path").value, name: $("add-name").value }).then(function () {
+  // FIT-1: a folder bigger than the cloud's free space waits for "Add anyway"
+  function addFolder(force) {
+    $("add-fit").hidden = true;
+    api("folders/add", { path: $("add-path").value, name: $("add-name").value, force: !!force }).then(function () {
       $("add-path").value = ""; $("add-name").value = ""; msg("add-msg", t("added")); refresh();
-    }).catch(function (e) { msg("add-msg", e.message, true); });
-  };
+    }).catch(function (e) {
+      var f = e.data && e.data.fit;
+      if (e.message !== "nofit" || !f) { msg("add-msg", e.message, true); return; }
+      var sz = function (n) { var v = size(n); return lang === "el" ? v.replace(".", ",") : v; };
+      msg("add-msg", t("noFit", { size: sz(f.size), n: f.files, free: sz(f.free), total: sz(f.total) }), true);
+      var ul = $("add-fit-list");
+      ul.textContent = "";
+      (f.largest || []).forEach(function (x) { var li = document.createElement("li"); li.textContent = x.path + " · " + sz(x.size); ul.appendChild(li); });
+      $("add-fit").hidden = false;
+    });
+  }
+  $("form-add").onsubmit = function (ev) { ev.preventDefault(); addFolder(false); };
+  $("btn-anyway").onclick = function () { addFolder(true); };
+  $("add-path").addEventListener("input", function () { $("add-fit").hidden = true; });
   var prefs = $("form-prefs");
   prefs.addEventListener("focusin", function () { editingPrefs = true; });
   prefs.onsubmit = function (ev) {

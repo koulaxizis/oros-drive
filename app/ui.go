@@ -183,6 +183,11 @@ func (u *UI) Handler() http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 			if err != nil {
 				w.WriteHeader(http.StatusBadRequest)
+				var nf *NoFitError
+				if errors.As(err, &nf) {
+					json.NewEncoder(w).Encode(map[string]any{"error": "nofit", "fit": nf})
+					return
+				}
 				json.NewEncoder(w).Encode(map[string]string{"error": friendly(err)})
 				return
 			}
@@ -290,11 +295,14 @@ func (u *UI) Handler() http.Handler {
 		return nil, nil
 	})
 	api("/api/folders/add", "POST", func(r *http.Request) (any, error) {
-		var in struct{ Path, Name string }
+		var in struct {
+			Path, Name string
+			Force      bool `json:"force"`
+		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			return nil, err
 		}
-		return u.S.AddFolder(strings.TrimSpace(in.Path), strings.TrimSpace(in.Name))
+		return u.S.AddFolderFit(strings.TrimSpace(in.Path), strings.TrimSpace(in.Name), in.Force)
 	})
 	folderOp := func(path string, f func(id string, paused bool) error) {
 		api(path, "POST", func(r *http.Request) (any, error) {
