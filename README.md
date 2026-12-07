@@ -42,7 +42,7 @@ orosdrive login --nextcloud <server> [--dir /orOS]
 orosdrive login --webdav <url> --user <name> [--dir /orOS]
                                   your own server (app password asked, or OROS_DAV_PASSWORD)
 orosdrive unlock                  unlock with the orOS sync passphrase
-orosdrive add [--name N] <folder> mirror a folder
+orosdrive add [--name N] [--anyway] <folder>  mirror a folder (--anyway: even when it is bigger than the free space in the cloud)
 orosdrive folders | remove <name> | sync
 orosdrive status                  account and vault summary
 orosdrive ls [-l] [path]          list the orOS disk, e.g. `orosdrive ls -l Docs`

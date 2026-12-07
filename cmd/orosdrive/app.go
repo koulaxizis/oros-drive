@@ -263,17 +263,21 @@ func friendlyLocked() error {
 func cmdAdd(args []string) error {
 	fs := flag.NewFlagSet("add", flag.ExitOnError)
 	name := fs.String("name", "", "name of the folder in orOS (default: the folder's own name)")
+	anyway := fs.Bool("anyway", false, "add it even when it is bigger than the cloud's free space")
 	fs.Parse(args)
 	if fs.NArg() != 1 {
-		return errors.New("usage: orosdrive add [--name N] <folder>")
+		return errors.New("usage: orosdrive add [--name N] [--anyway] <folder>")
 	}
 	abs, err := filepath.Abs(fs.Arg(0))
 	if err != nil {
 		return err
 	}
-	out, running, err := call("folders/add", map[string]string{"path": abs, "name": *name})
+	out, running, err := call("folders/add", map[string]any{"path": abs, "name": *name, "force": *anyway})
 	if running {
 		if err != nil {
+			if err.Error() == "nofit" {
+				return errors.New("the folder is bigger than the free space in the cloud; free some space, or add it with --anyway")
+			}
 			return err
 		}
 		fmt.Printf("Mirroring %s into orOS %v\n", abs, out["remote"])
@@ -283,7 +287,11 @@ func cmdAdd(args []string) error {
 	if err != nil {
 		return err
 	}
-	p, err := s.AddFolder(abs, *name)
+	p, err := s.AddFolderFit(abs, *name, *anyway)
+	var nf *app.NoFitError
+	if errors.As(err, &nf) {
+		return fmt.Errorf("the folder holds %.1f MB, the cloud has %.1f MB free; free some space, or add it with --anyway", float64(nf.Size)/1048576, float64(nf.Free)/1048576)
+	}
 	if err != nil {
 		return err
 	}
