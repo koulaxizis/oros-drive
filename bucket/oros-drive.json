@@ -1,17 +1,17 @@
 {
-    "version": "0.8.1",
+    "version": "0.9.0",
     "description": "orOS Drive: mirrors folders of this computer into your end-to-end encrypted orOS Vault (your own Dropbox)",
     "homepage": "https://useoros.online/download/",
     "license": "MIT",
     "notes": "Start \"orOS Drive\" from the Start menu; the settings open in your browser. Settings and sign-in live in %APPDATA%\\orOS Drive, so they survive updates.",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/koulaxizis/oros-drive/releases/download/v0.8.1/orosdrive-0.8.1-windows-amd64.zip",
-            "hash": "c91d8c3a582969b2ea2c3292522f8e1c5a6cd18ebe5d375872331f674d50fe4e"
+            "url": "https://github.com/koulaxizis/oros-drive/releases/download/v0.9.0/orosdrive-0.9.0-windows-amd64.zip",
+            "hash": "f8d4b21a2afb6f87c50ff4e5fd9cf7f843ca0ae2e208d97303f06032779c5f1d"
         },
         "arm64": {
-            "url": "https://github.com/koulaxizis/oros-drive/releases/download/v0.8.1/orosdrive-0.8.1-windows-arm64.zip",
-            "hash": "9f50786c3253147cd32725fced629cdc05d4f50f35f14ea400345f08385f0b61"
+            "url": "https://github.com/koulaxizis/oros-drive/releases/download/v0.9.0/orosdrive-0.9.0-windows-arm64.zip",
+            "hash": "cbd7ddf0fb7eaebf8f3ad0d1bcd78f9a838f74c193e0f6357921f42af3a4db8a"
         }
     },
     "bin": "orosdrive.exe",
