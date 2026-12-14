@@ -25,8 +25,10 @@ import (
 	"github.com/koulaxizis/oros-drive/webdav"
 )
 
-// OrosURL opens orOS in the browser.
-const OrosURL = "https://useoros.online/"
+// OrosURL opens orOS in the browser: /os/ always opens the desktop, also
+// in a browser that has no orOS data yet, where the root shows the welcome
+// page (orOS WELCOME-1, front door).
+const OrosURL = "https://useoros.online/os/"
 
 // Status is what the settings page and the tray show.
 type Status struct {
