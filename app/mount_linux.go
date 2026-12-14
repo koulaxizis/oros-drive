@@ -4,14 +4,21 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 
+	"github.com/koulaxizis/oros-drive/mirror"
 	"github.com/koulaxizis/oros-drive/vdisk/fusefs"
 )
 
 const mountSupported = true
+
+// diskWriteBack: the folder keeps working without the network and a
+// save that cannot go up waits in the outbox (vdisk VD-WB).
+const diskWriteBack = true
 
 // syncMount mounts or unmounts the orOS disk to match the settings and
 // the lock: mounted while a folder is chosen and the vault is unlocked.
@@ -23,6 +30,7 @@ func (s *Service) syncMount() {
 		want = ""
 	}
 	if s.mnt.srv != nil && s.mnt.path == want && s.diskKey == s.vkey {
+		s.sendPendingLocked()
 		return
 	}
 	if s.mnt.srv != nil {
@@ -58,6 +66,23 @@ func (s *Service) syncMount() {
 		return
 	}
 	s.mnt.srv = srv
+	s.sendPendingLocked()
+}
+
+// sendPendingLocked sends the folder's outbox in the background (every
+// 30 seconds with the poll, and at each mount); SendPending runs once
+// at a time and stops while the network is still away.
+func (s *Service) sendPendingLocked() {
+	if d := s.disk; d != nil && s.diskKey == s.vkey {
+		go func() {
+			// Only what went is logged: while the network is away
+			// every poll would fail the same way.
+			if sent, left, _ := d.SendPending(); sent > 0 {
+				s.addEvent(mirror.Event{Time: time.Now(), Kind: "outbox", Folder: "orOS",
+					Detail: fmt.Sprintf("%d saved offline sent, %d waiting", sent, left)})
+			}
+		}()
+	}
 }
 
 func (s *Service) unmount() {

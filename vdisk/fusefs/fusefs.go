@@ -389,8 +389,10 @@ func (h *handle) Write(ctx context.Context, data []byte, off int64) (uint32, sys
 	return uint32(n), 0
 }
 
-// Flush runs on every close(2): a changed file is uploaded then, so a
-// program that closed it sees an error if the upload failed.
+// Flush runs on every close(2): a changed file is uploaded then. When
+// the upload cannot go (no network) the disk keeps it in its outbox and
+// sends it later (VD-WB), so the save still succeeds; other failures
+// (a name orOS cannot hold, too big) reach the program as an error.
 func (h *handle) Flush(ctx context.Context) syscall.Errno {
 	if !h.writable {
 		return 0
@@ -407,7 +409,10 @@ func (h *handle) Flush(ctx context.Context) syscall.Errno {
 	if err != nil {
 		return errno(err)
 	}
-	h.base, h.dirty = i.Hash, false
+	if !i.Pending { // an outbox file keeps the base it started from (VD-WB)
+		h.base = i.Hash
+	}
+	h.dirty = false
 	return 0
 }
 
