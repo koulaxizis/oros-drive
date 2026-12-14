@@ -75,7 +75,7 @@ func TestSaveInTheFolderWithoutNetwork(t *testing.T) {
 		TTL: time.Nanosecond, WriteBack: true}
 	dir := filepath.Join(root, "mnt")
 	os.MkdirAll(dir, 0o755)
-	srv, err := Mount(d, dir)
+	srv, err := Mount(d, dir, nil)
 	if err != nil {
 		t.Skipf("cannot mount here: %v", err)
 	}

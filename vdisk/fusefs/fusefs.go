@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -22,10 +23,14 @@ import (
 	"github.com/koulaxizis/oros-drive/vdisk"
 )
 
-// Mount shows d at dir until the returned server is unmounted.
-func Mount(d *vdisk.Disk, dir string) (*fuse.Server, error) {
+// Mount shows d at dir until the returned server is unmounted. The
+// folders hide names (may be nil) are not shown (HIDE-OWN).
+func Mount(d *vdisk.Disk, dir string, hide *Hide) (*fuse.Server, error) {
 	sec := time.Second
-	root := &node{d: d}
+	if hide == nil {
+		hide = &Hide{}
+	}
+	root := &node{d: d, hide: hide}
 	return fs.Mount(dir, root, &fs.Options{
 		EntryTimeout: &sec,
 		AttrTimeout:  &sec,
@@ -39,9 +44,61 @@ func Mount(d *vdisk.Disk, dir string) (*fuse.Server, error) {
 	})
 }
 
+// Hide is the set of orOS folders the mounted folder does not show
+// (HIDE-OWN, Chris 2026-11-30 for Windows, 2026-12-14 for Linux): the
+// computer's own Drive/<device> folder and the orOS folder of every
+// mirrored folder, whose files are on this computer already. Nothing
+// is shown, made, changed, moved or deleted there through the mount;
+// the files stay in orOS and in their mirrored folders. It can change
+// while mounted (a folder mirrored or let go).
+type Hide struct {
+	mu   sync.RWMutex
+	dirs []string // disk paths, "/internal/…"
+}
+
+// Set names the hidden folders, relative to the disk ("Drive/PC") or
+// as disk paths; the whole disk is never hidden.
+func (h *Hide) Set(dirs ...string) {
+	var out []string
+	for _, p := range dirs {
+		if p = vdisk.Clean(p); p != "" && p != vdisk.Root {
+			out = append(out, p)
+		}
+	}
+	h.mu.Lock()
+	h.dirs = out
+	h.mu.Unlock()
+}
+
+// Hidden reports whether the disk path p is, or is inside, a hidden
+// folder.
+func (h *Hide) Hidden(p string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, k := range h.dirs {
+		if p == k || strings.HasPrefix(p, k+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// holds reports whether a hidden folder is inside the disk folder p.
+func (h *Hide) holds(p string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, k := range h.dirs {
+		if strings.HasPrefix(k, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 type node struct {
 	fs.Inode
-	d *vdisk.Disk
+	d    *vdisk.Disk
+	hide *Hide
 
 	mu sync.Mutex
 	w  *handle // the open writer, while a write is in progress
@@ -114,12 +171,12 @@ func (n *node) newChild(ctx context.Context, i vdisk.Info) *fs.Inode {
 	if i.Dir {
 		mode = syscall.S_IFDIR
 	}
-	return n.NewInode(ctx, &node{d: n.d}, fs.StableAttr{Mode: mode})
+	return n.NewInode(ctx, &node{d: n.d, hide: n.hide}, fs.StableAttr{Mode: mode})
 }
 
 func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
 	p := n.child(name)
-	if p == "" {
+	if p == "" || n.hide.Hidden(p) {
 		return nil, syscall.ENOENT
 	}
 	i, err := n.d.Stat(p)
@@ -131,12 +188,18 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs
 }
 
 func (n *node) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
+	if n.hide.Hidden(n.diskPath()) {
+		return nil, syscall.ENOENT
+	}
 	list, err := n.d.List(n.diskPath())
 	if err != nil {
 		return nil, errno(err)
 	}
 	out := make([]fuse.DirEntry, 0, len(list))
 	for _, i := range list {
+		if n.hide.Hidden(n.child(i.Name)) {
+			continue
+		}
 		mode := uint32(syscall.S_IFREG)
 		if i.Dir {
 			mode = syscall.S_IFDIR
@@ -157,7 +220,11 @@ func (n *node) Getattr(ctx context.Context, f fs.FileHandle, out *fuse.AttrOut) 
 			return 0
 		}
 	}
-	i, err := n.d.Stat(n.diskPath())
+	p := n.diskPath()
+	if n.hide.Hidden(p) {
+		return syscall.ENOENT
+	}
+	i, err := n.d.Stat(p)
 	if err != nil {
 		return errno(err)
 	}
@@ -191,6 +258,9 @@ func (n *node) Setattr(ctx context.Context, f fs.FileHandle, in *fuse.SetAttrIn,
 }
 
 func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
+	if n.hide.Hidden(n.diskPath()) {
+		return nil, 0, syscall.ENOENT
+	}
 	if flags&(syscall.O_WRONLY|syscall.O_RDWR) != 0 || flags&syscall.O_TRUNC != 0 {
 		h, e := n.openWrite(flags&syscall.O_TRUNC != 0)
 		if e != 0 {
@@ -221,6 +291,9 @@ func (n *node) openWrite(trunc bool) (*handle, syscall.Errno) {
 	}
 	n.mu.Unlock()
 	p := n.diskPath()
+	if n.hide.Hidden(p) {
+		return nil, syscall.EACCES
+	}
 	i, err := n.d.Stat(p)
 	if err != nil {
 		return nil, errno(err)
@@ -267,6 +340,9 @@ func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint3
 	if p == "" {
 		return nil, nil, 0, syscall.EINVAL
 	}
+	if n.hide.Hidden(p) {
+		return nil, nil, 0, syscall.EACCES
+	}
 	if _, err := n.d.Stat(p); err == nil {
 		return nil, nil, 0, syscall.EEXIST
 	}
@@ -274,7 +350,7 @@ func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint3
 	if err != nil {
 		return nil, nil, 0, syscall.EIO
 	}
-	child := &node{d: n.d}
+	child := &node{d: n.d, hide: n.hide}
 	in := n.NewInode(ctx, child, fs.StableAttr{Mode: syscall.S_IFREG})
 	h := &handle{n: child, f: tmp, writable: true, dirty: true, refs: 1}
 	child.w = h
@@ -284,6 +360,9 @@ func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint3
 
 func (n *node) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
 	p := n.child(name)
+	if n.hide.Hidden(p) {
+		return nil, syscall.EACCES
+	}
 	if err := n.d.Mkdir(p); err != nil {
 		return nil, errno(err)
 	}
@@ -294,6 +373,9 @@ func (n *node) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.En
 
 func (n *node) Unlink(ctx context.Context, name string) syscall.Errno {
 	p := n.child(name)
+	if n.hide.Hidden(p) {
+		return syscall.ENOENT
+	}
 	i, err := n.d.Stat(p)
 	if err != nil {
 		return errno(err)
@@ -306,6 +388,9 @@ func (n *node) Unlink(ctx context.Context, name string) syscall.Errno {
 
 func (n *node) Rmdir(ctx context.Context, name string) syscall.Errno {
 	p := n.child(name)
+	if n.hide.Hidden(p) {
+		return syscall.ENOENT
+	}
 	i, err := n.d.Stat(p)
 	if err != nil {
 		return errno(err)
@@ -325,6 +410,11 @@ func (n *node) Rename(ctx context.Context, name string, newParent fs.InodeEmbedd
 		return syscall.EXDEV
 	}
 	to := np.child(newName)
+	if n.hide.Hidden(from) || n.hide.Hidden(to) || n.hide.holds(from) {
+		// A move into or out of a hidden folder, or of a folder that
+		// holds one (it would carry the computer's own files along).
+		return syscall.EACCES
+	}
 	if flags&renameNoReplace != 0 {
 		if _, err := n.d.Stat(to); err == nil {
 			return syscall.EEXIST

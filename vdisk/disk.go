@@ -80,6 +80,9 @@ type Disk struct {
 	// VD-WB): reads use the manifest in hand and saves that cannot go
 	// up wait in the outbox. The Linux folder sets it.
 	WriteBack bool
+	// KeepFree: offline files (SyncPins) never fill the cache's disk
+	// past this many free bytes (a stick fills up fast); 0 = no check.
+	KeepFree int64
 
 	mu      sync.Mutex
 	remote  *vault.Remote

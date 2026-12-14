@@ -54,6 +54,9 @@ var T = {
     diskKeepNote: "Files download in the background and stay ready to open, also without internet. At least 5 GB of the disk always stays free. What you change in the folder is uploaded to orOS as always. In Explorer, right-click › \u201cAlways keep on this device\u201d or \u201cFree up space\u201d works for single folders too.",
     keepLeft: "Copy: {n} files ({s}) still to download.", keepDone: "Copy: every file is on this computer.",
     diskWaiting: "{n} saved without the network, sent when it is back.", diskOffline: "No connection: the folder shows the last list it read; saves are kept.",
+    offTitle: "Available without internet", offNote: "Ticked folders download to this computer in the background and open without internet too. At least 5 GB of the disk always stay free. This computer's own Drive folder is not listed: its files are here already.",
+    offNone: "No folders in orOS yet.", offLeft: "{n} files did not fit: at least 5 GB stay free.", offDone: "Without internet: {n} files ({s}) on this computer.",
+    offFailed: "{n} files could not download yet; they are tried again.",
     keepNoSpace: "Copy paused: less than 5 GB would stay free on this disk.",
     heldGone: "{n} files were deleted in orOS. Here they are only shortcuts to the orOS copy, which is gone. So many at once wait for you: nothing is deleted until you say so.",
     heldLost: "{n} files are missing from this folder but are still in orOS. So many at once wait for you: nothing is deleted in orOS until you say so.",
@@ -152,6 +155,9 @@ var T = {
     diskKeepNote: "Τα αρχεία κατεβαίνουν στο παρασκήνιο και είναι πάντα έτοιμα να ανοίξουν, και χωρίς internet. Μένουν πάντα τουλάχιστον 5 GB ελεύθερα στον δίσκο. Ό,τι αλλάζεις στον φάκελο ανεβαίνει στο orOS όπως πάντα. Στην Εξερεύνηση, δεξί κλικ › «Να διατηρείται πάντα σε αυτή τη συσκευή» ή «Αποδέσμευση χώρου» δουλεύει και για μεμονωμένους φακέλους.",
     keepLeft: "Αντίγραφο: απομένουν {n} αρχεία ({s}) για κατέβασμα.", keepDone: "Αντίγραφο: όλα τα αρχεία είναι σε αυτόν τον υπολογιστή.",
     diskWaiting: "{n} αποθηκεύτηκαν χωρίς σύνδεση, ανεβαίνουν μόλις επιστρέψει.", diskOffline: "Χωρίς σύνδεση: ο φάκελος δείχνει την τελευταία λίστα που διάβασε· οι αποθηκεύσεις κρατιούνται.",
+    offTitle: "Διαθέσιμα χωρίς internet", offNote: "Οι φάκελοι με τικ κατεβαίνουν σε αυτόν τον υπολογιστή στο παρασκήνιο και ανοίγουν και χωρίς internet. Μένουν πάντα τουλάχιστον 5 GB ελεύθερα στον δίσκο. Ο φάκελος Drive αυτού του υπολογιστή δεν εμφανίζεται: τα αρχεία του είναι ήδη εδώ.",
+    offNone: "Δεν υπάρχουν ακόμη φάκελοι στο orOS.", offLeft: "{n} αρχεία δεν χώρεσαν: μένουν πάντα τουλάχιστον 5 GB ελεύθερα.", offDone: "Χωρίς internet: {n} αρχεία ({s}) σε αυτόν τον υπολογιστή.",
+    offFailed: "{n} αρχεία δεν κατέβηκαν ακόμη· θα ξαναδοκιμαστούν.",
     keepNoSpace: "Το αντίγραφο σταμάτησε: θα έμεναν λιγότερα από 5 GB ελεύθερα στον δίσκο.",
     heldGone: "{n} αρχεία σβήστηκαν στο orOS. Εδώ είναι μόνο συντομεύσεις προς το αντίγραφο του orOS, που δεν υπάρχει πια. Τόσα μαζί περιμένουν εσένα: τίποτα δεν σβήνεται αν δεν το πεις.",
     heldLost: "{n} αρχεία λείπουν από αυτόν τον φάκελο αλλά υπάρχουν ακόμη στο orOS. Τόσα μαζί περιμένουν εσένα: τίποτα δεν σβήνεται στο orOS αν δεν το πεις.",
@@ -333,10 +339,47 @@ function renderDisk() {
   w.hidden = !(m.mounted && (m.waiting || m.offline));
   if (!w.hidden) w.textContent = [m.offline ? t("diskOffline") : "", m.waiting ? t("diskWaiting", { n: m.waiting }) : ""].filter(Boolean).join(" ");
   $("btn-disk-open").hidden = !m.mounted;
+  renderOffline(m);
   if (m.error) msg("disk-msg", m.error, true);
   else if (m.mounted) msg("disk-msg", t("diskMounted", { p: m.path }));
   else if (state.settings.mount && !state.unlocked) msg("disk-msg", t("diskLocked"));
   else msg("disk-msg", state.settings.mount ? "" : t("diskOff"));
+}
+
+// Folders kept without internet (Linux folder, PIN-L): one checkbox
+// per folder; the list is read again only when the pins or the
+// language change, so a click in progress is not redrawn.
+var offKey = null;
+function renderOffline(m) {
+  var box = $("d-off-box");
+  box.hidden = !(m.mounted && m.pinsOk);
+  if (box.hidden) { offKey = null; return; }
+  var r = m.pinRun, line = "";
+  if (r && r.noRoom) line = t("offLeft", { n: r.noRoom });
+  else if (r && r.failed) line = t("offFailed", { n: r.failed });
+  else if (r && r.files) line = t("offDone", { n: r.files, s: size(r.bytes) });
+  msg("d-off-msg", line, !!(r && (r.noRoom || r.failed)));
+  var key = (m.pins || []).join("\n") + "/" + lang;
+  if (key === offKey) return;
+  offKey = key;
+  api("offline/list").then(function (list) {
+    var ul = $("d-off-list");
+    ul.textContent = "";
+    if (!list || !list.length) { ul.appendChild(el("p", "note", t("offNone"))); return; }
+    list.forEach(function (f) {
+      var lab = el("label", "check"), cb = el("input");
+      cb.type = "checkbox";
+      cb.checked = !!f.pinned;
+      cb.onchange = function () {
+        cb.disabled = true;
+        api("offline", { path: f.path, on: cb.checked }).then(function () { offKey = null; refresh(); })
+          .catch(function (e) { cb.checked = !cb.checked; cb.disabled = false; msg("d-off-msg", e.message, true); });
+      };
+      lab.appendChild(cb);
+      lab.appendChild(el("span", "", f.path));
+      ul.appendChild(lab);
+    });
+  }).catch(function (e) { offKey = null; msg("d-off-msg", e.message, true); });
 }
 
 // Deletions the Explorer folder holds (more than 50 at once): the list

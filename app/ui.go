@@ -297,6 +297,20 @@ func (u *UI) Handler() http.Handler {
 		}
 		return nil, nil
 	})
+	// PIN-L: folders of the Linux folder kept without internet.
+	api("/api/offline/list", "GET", func(r *http.Request) (any, error) {
+		return u.S.OfflineFolders()
+	})
+	api("/api/offline", "POST", func(r *http.Request) (any, error) {
+		var in struct {
+			Path string `json:"path"`
+			On   bool   `json:"on"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			return nil, err
+		}
+		return nil, u.S.SetOffline(in.Path, in.On)
+	})
 	api("/api/folders/add", "POST", func(r *http.Request) (any, error) {
 		var in struct {
 			Path, Name string
