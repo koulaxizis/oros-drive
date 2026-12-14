@@ -20,6 +20,7 @@ import (
 
 	"github.com/koulaxizis/oros-drive/app"
 	"github.com/koulaxizis/oros-drive/dropbox"
+	"github.com/koulaxizis/oros-drive/internal/config"
 	"github.com/koulaxizis/oros-drive/internal/secret"
 	"github.com/koulaxizis/oros-drive/vault"
 	"github.com/koulaxizis/oros-drive/webdav"
@@ -41,6 +42,9 @@ Usage:
                                  or read from OROS_DAV_PASSWORD)
   orosdrive logout               forget the sign-in and the vault key
   orosdrive unlock               open the vault key with the orOS sync passphrase
+  orosdrive pair [--standard]    sign in and unlock with orOS's own sign-in, read
+                                 as JSON on standard input (orOS's launcher does
+                                 this); --standard also mirrors the usual folders
                                  (kept in the system keychain; the passphrase is not)
   orosdrive add [--name N] <folder>
                                  mirror a folder into orOS (Files › orOS Drive)
@@ -81,6 +85,8 @@ func main() {
 		err = cmdOpen()
 	case "unlock":
 		err = cmdUnlock()
+	case "pair":
+		err = cmdPair(args)
 	case "add":
 		err = cmdAdd(args)
 	case "folders":
@@ -338,11 +344,25 @@ func loginWebDAV(nc, dav, user, dir string) error {
 }
 
 func cmdLogout() error {
-	if c, err := client(); err == nil {
-		_ = c.Revoke()
+	if _, running, err := call("logout", map[string]any{}); running {
+		if err != nil {
+			return err
+		}
+		fmt.Println("Signed out.")
+		return nil
 	}
-	if c, err := davClient(); err == nil {
-		_ = c.Revoke()
+	// A sign-in shared with orOS (PAIR-D) is only forgotten here.
+	st, _ := config.Load()
+	if st == nil || !st.SharedSignIn {
+		if c, err := client(); err == nil {
+			_ = c.Revoke()
+		}
+		if c, err := davClient(); err == nil {
+			_ = c.Revoke()
+		}
+	} else {
+		st.SharedSignIn = false
+		_ = st.Save()
 	}
 	_ = secret.DeleteWebDAV()
 	_ = secret.DeleteVaultKey()

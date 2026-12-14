@@ -335,6 +335,7 @@ func (s *Service) signedIn(c *dropbox.Client, t dropbox.Tokens) error {
 	_ = secret.DeleteWebDAV()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ownSignIn()
 	s.client, s.dav = s.newClient(t), nil
 	if err == nil {
 		s.account = a.Email
@@ -423,6 +424,7 @@ func (s *Service) davSignedIn(c *webdav.Client) error {
 	_ = secret.DeleteTokens()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ownSignIn()
 	s.dav, s.client, s.account = c, nil, c.Conf.Account()
 	// A key from another cloud is not this vault's key.
 	if s.vkey != nil && s.vkey.Account != s.account {
@@ -433,16 +435,29 @@ func (s *Service) davSignedIn(c *webdav.Client) error {
 	return nil
 }
 
-// Logout forgets the sign-in and the vault key. Local files stay.
+// ownSignIn clears the shared mark (PAIR-D): a new sign-in is this
+// app's own until Pair marks it again. Called with s.mu held.
+func (s *Service) ownSignIn() {
+	if s.settings.SharedSignIn {
+		s.settings.SharedSignIn = false
+		_ = s.settings.Save()
+	}
+}
+
+// Logout forgets the sign-in and the vault key. Local files stay. A
+// sign-in shared with orOS (PAIR-D) is only forgotten here: revoking it
+// would sign orOS out too.
 func (s *Service) Logout() error {
 	s.mu.Lock()
 	c, d := s.client, s.dav
+	shared := s.settings.SharedSignIn
 	s.client, s.dav, s.account, s.vkey, s.engine, s.needsKey = nil, nil, "", nil, nil, ""
+	s.ownSignIn()
 	s.mu.Unlock()
-	if c != nil {
+	if c != nil && !shared {
 		_ = c.Revoke()
 	}
-	if d != nil {
+	if d != nil && !shared {
 		_ = d.Revoke()
 	}
 	_ = secret.DeleteVaultKey()

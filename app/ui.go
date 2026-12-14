@@ -317,6 +317,17 @@ func (u *UI) Handler() http.Handler {
 		}
 		return u.S.AddStandard(in.Force)
 	})
+	// orOS's launcher hands over orOS's own sign-in (PAIR-D, pair.go).
+	api("/api/pair", "POST", func(r *http.Request) (any, error) {
+		var in struct {
+			Bundle   PairBundle `json:"bundle"`
+			Standard bool       `json:"standard"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			return nil, ErrPairBad
+		}
+		return u.S.Pair(in.Bundle, in.Standard)
+	})
 	folderOp := func(path string, f func(id string, paused bool) error) {
 		api(path, "POST", func(r *http.Request) (any, error) {
 			var in struct {
