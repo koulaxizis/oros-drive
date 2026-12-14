@@ -103,6 +103,7 @@ type Service struct {
 	disk     *vdisk.Disk
 	diskKey  *secret.VaultKey
 	mnt      mountState
+	pinsRun  pinRun // offline folders of the Linux folder (offline.go)
 	update   *UpdateInfo
 	signal   string // SOS-1: "", "closed" or "reset" (Status.Signal)
 
@@ -239,6 +240,7 @@ func (s *Service) Status() Status {
 	}
 	if s.diskKey == s.vkey {
 		outboxOf(&st.Mount, s.disk)
+		s.offlineOf(&st.Mount, s.disk)
 	}
 	st.Settings.Folders = append([]mirror.Pair{}, s.settings.Folders...)
 	for id, f := range s.folders {

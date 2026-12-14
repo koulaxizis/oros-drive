@@ -237,6 +237,25 @@ func (k *Keys) Seal(plain []byte) []byte {
 	return k.enc.Seal(out, iv, plain, nil)
 }
 
+// SealHead and SealTail are the room an in-place seal needs around the
+// plain text: the envelope tag and IV before it, the GCM tag after it.
+const (
+	SealHead = 1 + ivLen
+	SealTail = 16
+)
+
+// SealInPlace is Seal for plain text that lies at buf[SealHead:SealHead+n]
+// in a buffer with cap at least SealHead+n+SealTail: the envelope is
+// written over it, so a big object needs its size in memory once, not
+// twice. The same envelope as Seal; the plain text is gone afterwards.
+func (k *Keys) SealInPlace(buf []byte, n int) []byte {
+	iv := randomBytes(ivLen)
+	buf = buf[:SealHead+n]
+	buf[0] = envelopeV2Tag
+	copy(buf[1:SealHead], iv)
+	return k.enc.Seal(buf[:SealHead], iv, buf[SealHead:SealHead+n], nil)
+}
+
 // Open = openV2.
 func (k *Keys) Open(env []byte) ([]byte, error) {
 	if len(env) < 14 || env[0] != envelopeV2Tag {

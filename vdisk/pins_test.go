@@ -138,3 +138,33 @@ func TestOneBadPinnedFileDoesNotStopTheOthers(t *testing.T) {
 		t.Fatal("a refused object was kept offline")
 	}
 }
+
+// KeepFree: offline files never fill the disk past the limit; what did
+// not fit waits and comes when there is room again.
+func TestPinsKeepRoomOnTheDisk(t *testing.T) {
+	e := newEnv(t)
+	e.browser(map[string]string{"/internal/Docs/big.bin": strings.Repeat("x", 600), "/internal/Docs/small.txt": "tiny"})
+	d := e.disk("stick")
+	d.KeepFree = 1000
+	free := int64(1500)
+	old := freeSpace
+	freeSpace = func(string) (int64, error) { return free, nil }
+	t.Cleanup(func() { freeSpace = old })
+	if err := d.SetPin("Docs", true); err != nil {
+		t.Fatal(err)
+	}
+	st, err := d.SyncPins()
+	if err != nil || st.Got != 1 || st.NoRoom != 1 || st.Failed != 0 {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if i, _ := d.Stat("Docs/big.bin"); i.Cached {
+		t.Fatal("the big file came although it did not fit")
+	}
+	if i, _ := d.Stat("Docs/small.txt"); !i.Cached {
+		t.Fatal("the small file waited behind the big one")
+	}
+	free = 5000
+	if st, _ := d.SyncPins(); st.Got != 1 || st.NoRoom != 0 {
+		t.Fatalf("with room %+v", st)
+	}
+}

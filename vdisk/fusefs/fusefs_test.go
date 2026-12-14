@@ -20,7 +20,7 @@ const pass = "fuse test passphrase"
 
 // A real mount over a vault in a folder; skipped where FUSE is not
 // available (no /dev/fuse, no permission, no fusermount3).
-func mount(t *testing.T) (dir string, st *vault.DirStore, v *vault.Vault) {
+func mount(t *testing.T, hide ...string) (dir string, st *vault.DirStore, v *vault.Vault) {
 	t.Helper()
 	if _, err := os.Stat("/dev/fuse"); err != nil {
 		t.Skip("no /dev/fuse")
@@ -44,7 +44,9 @@ func mount(t *testing.T) (dir string, st *vault.DirStore, v *vault.Vault) {
 	d := &vdisk.Disk{Vault: vault.New(st, nil).WithKeys(keys), CacheDir: filepath.Join(root, "cache"), TTL: time.Nanosecond}
 	dir = filepath.Join(root, "mnt")
 	os.MkdirAll(dir, 0o755)
-	srv, err := Mount(d, dir)
+	h := &Hide{}
+	h.Set(hide...)
+	srv, err := Mount(d, dir, h)
 	if err != nil {
 		t.Skipf("cannot mount here: %v", err)
 	}

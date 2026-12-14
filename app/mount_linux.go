@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hanwen/go-fuse/v2/fuse"
+
 	"github.com/koulaxizis/oros-drive/mirror"
 	"github.com/koulaxizis/oros-drive/vdisk/fusefs"
 )
@@ -29,7 +31,14 @@ func (s *Service) syncMount() {
 	if s.vkey == nil || s.store() == nil || s.signal != "" { // SOS-1: no disk while the cloud holds a signal
 		want = ""
 	}
+	// The computer's own Drive folder and every mirrored folder's orOS
+	// folder are on this computer already: the folder does not show
+	// them (HIDE-OWN, as on Windows).
+	hide := ownFolders(*s.settings)
 	if s.mnt.srv != nil && s.mnt.path == want && s.diskKey == s.vkey {
+		if m, ok := s.mnt.srv.(*fuseMount); ok {
+			m.hide.Set(hide...)
+		}
 		s.sendPendingLocked()
 		return
 	}
@@ -60,13 +69,21 @@ func (s *Service) syncMount() {
 		s.mnt.err = err.Error()
 		return
 	}
-	srv, err := fusefs.Mount(d, want)
+	h := &fusefs.Hide{}
+	h.Set(hide...)
+	srv, err := fusefs.Mount(d, want, h)
 	if err != nil {
 		s.mnt.err = err.Error()
 		return
 	}
-	s.mnt.srv = srv
+	s.mnt.srv = &fuseMount{Server: srv, hide: h}
 	s.sendPendingLocked()
+}
+
+// fuseMount is the mounted folder and the folders it hides.
+type fuseMount struct {
+	*fuse.Server
+	hide *fusefs.Hide
 }
 
 // sendPendingLocked sends the folder's outbox in the background (every
@@ -74,6 +91,7 @@ func (s *Service) syncMount() {
 // at a time and stops while the network is still away.
 func (s *Service) sendPendingLocked() {
 	if d := s.disk; d != nil && s.diskKey == s.vkey {
+		s.syncOffline(d) // PIN-L: the offline folders, every 10 minutes
 		go func() {
 			// Only what went is logged: while the network is away
 			// every poll would fail the same way.

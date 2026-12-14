@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -486,6 +489,22 @@ func (v *Vault) putOnce(files map[string]File, del []string) error {
 // probe finds, is not sent again (vault.js objectStored). The entry
 // still has to be committed with the manifest.
 func (v *Vault) Upload(remote *Remote, plain []byte, mime string) (Entry, error) {
+	return v.upload(remote, plain, mime, func(k *Keys) []byte { return k.Seal(plain) })
+}
+
+// UploadOwned is Upload for content the caller hands over: the plain
+// text lies at buf[SealHead:SealHead+n] (ReadOwned) and is sealed where
+// it lies (SealInPlace), so a big file takes its size in memory once,
+// not twice. buf holds the sealed object afterwards, not the content.
+func (v *Vault) UploadOwned(remote *Remote, buf []byte, n int, mime string) (Entry, error) {
+	if n < 0 || cap(buf) < SealHead+n+SealTail {
+		return Entry{}, errors.New("vault: no room to seal in place")
+	}
+	plain := buf[SealHead : SealHead+n]
+	return v.upload(remote, plain, mime, func(k *Keys) []byte { return k.SealInPlace(buf, n) })
+}
+
+func (v *Vault) upload(remote *Remote, plain []byte, mime string, seal func(*Keys) []byte) (Entry, error) {
 	k, err := v.LoadKeys(false)
 	if err != nil {
 		return Entry{}, err
@@ -501,14 +520,43 @@ func (v *Vault) Upload(remote *Remote, plain []byte, mime string) (Entry, error)
 			}
 		}
 	}
-	e := NewEntry(plain, mime, v.now())
+	e := NewEntry(plain, mime, v.now()) // before the seal: it may use plain's memory
 	if !v.objectStored(k, e.H, remote.hashes) {
-		if _, err := v.Store.Put(k.ObjectKey(e.H), k.Seal(plain), Overwrite); err != nil {
+		if _, err := v.Store.Put(k.ObjectKey(e.H), seal(k), Overwrite); err != nil {
 			return Entry{}, err
 		}
 	}
 	remote.hashes[e.H] = true
 	return e, nil
+}
+
+// ReadOwned reads a file into a buffer with room to seal it in place
+// (UploadOwned). A file that is not the size it was a moment ago when
+// the read ends (still being written) is an error.
+func ReadOwned(name string) (buf []byte, n int, err error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, 0, err
+	}
+	size := fi.Size()
+	if size < 0 || size > math.MaxInt-SealHead-SealTail {
+		return nil, 0, errors.New("vault: file too big")
+	}
+	n = int(size)
+	buf = make([]byte, SealHead+n, SealHead+n+SealTail)
+	if _, err := io.ReadFull(f, buf[SealHead:]); err != nil {
+		return nil, 0, fmt.Errorf("vault: %s changed while read: %w", name, err)
+	}
+	var one [1]byte
+	if m, _ := f.Read(one[:]); m > 0 {
+		return nil, 0, fmt.Errorf("vault: %s grew while read", name)
+	}
+	return buf, n, nil
 }
 
 // Commit writes remote.Files as the cloud manifest, only if the cloud

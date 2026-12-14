@@ -28,6 +28,11 @@ type MountInfo struct {
 	// list it read because the cloud does not answer.
 	Waiting int  `json:"waiting,omitempty"`
 	Offline bool `json:"offline,omitempty"`
+	// Pins: the folder's folders available without internet (Linux,
+	// PIN-L), and what the last download pass did.
+	PinsOK bool             `json:"pinsOk,omitempty"`
+	Pins   []string         `json:"pins,omitempty"`
+	PinRun *vdisk.PinStatus `json:"pinRun,omitempty"`
 }
 
 // outboxOf fills Waiting and Offline from the disk in use.
@@ -139,7 +144,7 @@ func (s *Service) diskLocked() (*vdisk.Disk, error) {
 		return nil, err
 	}
 	s.disk = &vdisk.Disk{Vault: vault.New(st, nil).WithKeys(k), CacheDir: cache, MaxFile: int64(maxFileMB(s.settings.MaxFileMB)) << 20,
-		WriteBack: diskWriteBack}
+		WriteBack: diskWriteBack, KeepFree: offlineKeepFree()}
 	s.diskKey = s.vkey
 	return s.disk, nil
 }

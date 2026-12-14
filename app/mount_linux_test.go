@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/koulaxizis/oros-drive/vault"
 )
@@ -63,5 +64,53 @@ func TestMountFollowsTheSettingAndTheLock(t *testing.T) {
 	s.syncMount()
 	if m := s.Status().Mount; m.Mounted || m.Error == "" {
 		t.Fatalf("%+v", m)
+	}
+}
+
+// HIDE-OWN on Linux: ~/orOS does not show this computer's own
+// Drive/<device> folder, whose files are on the computer already.
+func TestMountHidesTheComputersOwnFolder(t *testing.T) {
+	if _, err := os.Stat("/dev/fuse"); err != nil {
+		t.Skip("no /dev/fuse")
+	}
+	s, dir := newService(t)
+	if err := s.Unlock(pass, true); err != nil {
+		t.Fatal(err)
+	}
+	v := vault.New(s.Store, vault.NewPassphrase(pass))
+	if err := v.PutFiles(map[string]vault.File{
+		"/internal/Drive/orOS USB 1a2b/mine.txt": {Data: []byte("mine")},
+		"/internal/Drive/Laptop/theirs.txt":      {Data: []byte("theirs")},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.settings.Device = "orOS USB 1a2b"
+	s.mu.Unlock()
+	mnt := filepath.Join(dir, "orOS")
+	if err := s.SetPrefs(Prefs{Mount: &mnt}); err != nil {
+		t.Fatal(err)
+	}
+	s.syncMount()
+	defer s.unmount()
+	if st := s.Status().Mount; !st.Mounted {
+		t.Skipf("cannot mount here: %s", st.Error)
+	}
+	ents, err := os.ReadDir(filepath.Join(mnt, "Drive"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ents) != 1 || ents[0].Name() != "Laptop" {
+		t.Fatalf("%v", ents)
+	}
+	// The computer is renamed: the new own folder hides at once.
+	s.mu.Lock()
+	s.settings.Device = "Laptop"
+	s.mu.Unlock()
+	s.syncMount()
+	time.Sleep(1100 * time.Millisecond) // the kernel keeps entries for a second
+	ents, _ = os.ReadDir(filepath.Join(mnt, "Drive"))
+	if len(ents) != 1 || ents[0].Name() != "orOS USB 1a2b" {
+		t.Fatalf("%v", ents)
 	}
 }

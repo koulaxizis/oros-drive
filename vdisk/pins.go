@@ -138,12 +138,14 @@ type PinStatus struct {
 	Bytes  int64  `json:"bytes"`  // their size
 	Got    int    `json:"got"`    // downloaded now
 	Failed int    `json:"failed"` // could not be downloaded (tried again next time)
+	NoRoom int    `json:"noRoom"` // left out: the disk would drop under KeepFree
 	Error  string `json:"error,omitempty"`
 }
 
 // SyncPins reads the manifest again and downloads every pinned file
 // that is not on this device yet. One failed file does not stop the
-// others.
+// others. With KeepFree, a file that would leave less free space than
+// that on the cache's disk waits (NoRoom) and is tried again next time.
 func (d *Disk) SyncPins() (PinStatus, error) {
 	var st PinStatus
 	if len(d.Pins()) == 0 {
@@ -170,6 +172,15 @@ func (d *Disk) SyncPins() (PinStatus, error) {
 		d.mu.Unlock()
 		if !ok || d.cached(e.H) {
 			continue
+		}
+		if d.KeepFree > 0 {
+			// Each file is weighed against what is free now, so a
+			// smaller one after a big one that did not fit still comes.
+			n, _ := e.Size()
+			if free, err := freeSpace(d.CacheDir); err == nil && free-n < d.KeepFree {
+				st.NoRoom++
+				continue
+			}
 		}
 		if _, err := d.fetchEntry(e); err != nil {
 			st.Failed++
