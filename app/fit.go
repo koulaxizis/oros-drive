@@ -82,7 +82,10 @@ func folderSize(local string) (total int64, files int, largest []FileSize) {
 }
 
 // checkFit answers a *NoFitError when local is bigger than st's free space.
-func checkFit(st vault.Store, local string) error {
+func checkFit(st vault.Store, local string) error { return checkFitAll(st, []string{local}) }
+
+// checkFitAll is checkFit for several folders weighed together (STD-1).
+func checkFitAll(st vault.Store, dirs []string) error {
 	sr, ok := st.(vault.SpaceReader)
 	if !ok {
 		return nil
@@ -95,7 +98,23 @@ func checkFit(st vault.Store, local string) error {
 	if free < 0 {
 		free = 0
 	}
-	size, files, largest := folderSize(local)
+	var size int64
+	var files int
+	var largest []FileSize
+	for _, local := range dirs {
+		sz, n, big := folderSize(local)
+		size, files = size+sz, files+n
+		if len(dirs) > 1 {
+			for i := range big {
+				big[i].Path = filepath.Base(local) + "/" + big[i].Path
+			}
+		}
+		largest = append(largest, big...)
+	}
+	sort.Slice(largest, func(i, j int) bool { return largest[i].Size > largest[j].Size })
+	if len(largest) > 5 {
+		largest = largest[:5]
+	}
 	if size <= free {
 		return nil
 	}

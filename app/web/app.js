@@ -28,6 +28,9 @@ var T = {
     foldersIntro: "Each folder appears in orOS under Files › orOS Drive › {device}. Changes go both ways.",
     folderPath: "Folder on this computer", folderName: "Name in orOS (optional)", browse: "Browse…", addBtn: "Add folder",
     added: "Added. The first sync only adds files; nothing is deleted on either side.",
+    stdText: "One click keeps this computer's usual folders in orOS too: {list}.", stdBtn: "Sync these folders",
+    stdDone: "{n} folders added. The first sync only adds files; nothing is deleted on either side.", stdMount: "The whole orOS disk is shown at {p}.",
+    stdNoFit: "These folders hold {size} in {n} files, but {cloud} has only {free} free (of {total}). Nothing was added. The largest files:",
     noFit: "This folder holds {size} in {n} files, but {cloud} has only {free} free (of {total}). It was not added, so nothing starts uploading. Free some space in {cloud}, or add it anyway (files already there do not count twice). The largest files:",
     addAnyway: "Add anyway",
     none: "No folders yet.",
@@ -123,6 +126,9 @@ var T = {
     foldersIntro: "Κάθε φάκελος εμφανίζεται στο orOS στα Αρχεία › orOS Drive › {device}. Οι αλλαγές πάνε και προς τις δύο μεριές.",
     folderPath: "Φάκελος σε αυτόν τον υπολογιστή", folderName: "Όνομα στο orOS (προαιρετικό)", browse: "Αναζήτηση…", addBtn: "Προσθήκη φακέλου",
     added: "Προστέθηκε. Ο πρώτος συγχρονισμός μόνο προσθέτει αρχεία· τίποτα δεν σβήνεται σε καμία μεριά.",
+    stdText: "Με ένα κλικ οι συνηθισμένοι φάκελοι αυτού του υπολογιστή υπάρχουν και στο orOS: {list}.", stdBtn: "Συγχρονισμός αυτών των φακέλων",
+    stdDone: "Προστέθηκαν {n} φάκελοι. Ο πρώτος συγχρονισμός μόνο προσθέτει αρχεία· τίποτα δεν σβήνεται σε καμία μεριά.", stdMount: "Όλος ο δίσκος του orOS εμφανίζεται στο {p}.",
+    stdNoFit: "Οι φάκελοι έχουν {size} σε {n} αρχεία, αλλά το {cloud} έχει μόνο {free} ελεύθερα (από {total}). Δεν προστέθηκε τίποτα. Τα μεγαλύτερα αρχεία:",
     noFit: "Ο φάκελος έχει {size} σε {n} αρχεία, αλλά το {cloud} έχει μόνο {free} ελεύθερα (από {total}). Δεν προστέθηκε, οπότε δεν ξεκινά κανένα ανέβασμα. Ελευθέρωσε χώρο στο {cloud} ή πρόσθεσέ τον έτσι κι αλλιώς (όσα αρχεία είναι ήδη εκεί δεν μετρούν δύο φορές). Τα μεγαλύτερα αρχεία:",
     addAnyway: "Προσθήκη έτσι κι αλλιώς",
     none: "Δεν υπάρχουν φάκελοι ακόμα.",
@@ -437,7 +443,22 @@ function saveText(name, text) {
 
 var heldErr = {};
 
+// STD-1: this computer's usual folders in one click, while none of
+// them is mirrored yet.
+var stdKey = "";
+function renderStandard() {
+  var list = state.standard || [], box = $("std-box");
+  box.hidden = !list.length;
+  var key = list.join("|") + "/" + lang;
+  if (key === stdKey) return;
+  stdKey = key;
+  $("std-text").textContent = t("stdText", { list: list.map(function (p) { return p.split(/[\\/]/).pop(); }).join(", ") });
+  $("btn-std-anyway").hidden = true;
+  $("std-fit-list").textContent = "";
+}
+
 function renderFolders() {
+  renderStandard();
   var ul = $("folder-list");
   ul.textContent = "";
   afterFolders = [];
@@ -623,6 +644,27 @@ document.addEventListener("DOMContentLoaded", function () {
     });
   }
   $("form-add").onsubmit = function (ev) { ev.preventDefault(); addFolder(false); };
+  function addStandard(force) {
+    $("btn-std").disabled = true;
+    api("folders/standard", { force: !!force }).then(function (r) {
+      $("btn-std").disabled = false;
+      var text = t("stdDone", { n: (r.added || []).length });
+      if (r.mount) text += " " + t("stdMount", { p: r.mount });
+      msg("std-msg", text); stdKey = ""; refresh();
+    }).catch(function (e) {
+      $("btn-std").disabled = false;
+      var f = e.data && e.data.fit;
+      if (e.message !== "nofit" || !f) { msg("std-msg", e.message, true); return; }
+      var sz = function (n) { var v = size(n); return lang === "el" ? v.replace(".", ",") : v; };
+      msg("std-msg", t("stdNoFit", { size: sz(f.size), n: f.files, free: sz(f.free), total: sz(f.total) }), true);
+      var ul = $("std-fit-list");
+      ul.textContent = "";
+      (f.largest || []).forEach(function (x) { var li = document.createElement("li"); li.textContent = x.path + " · " + sz(x.size); ul.appendChild(li); });
+      $("btn-std-anyway").hidden = false;
+    });
+  }
+  $("btn-std").onclick = function () { addStandard(false); };
+  $("btn-std-anyway").onclick = function () { addStandard(true); };
   $("btn-anyway").onclick = function () { addFolder(true); };
   $("add-path").addEventListener("input", function () { $("add-fit").hidden = true; });
   var prefs = $("form-prefs");
