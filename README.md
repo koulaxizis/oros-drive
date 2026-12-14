@@ -16,6 +16,8 @@ The app then lives in the tray, as the orOS mark in reverse colours (a gold tile
 
 **With installed orOS** (its setup installs orOS Drive too, ticked by default; on Linux the orOS .deb and AppImage carry it): orOS starts orOS Drive with the computer and shows it in the one orOS icon in the tray (an "orOS Drive" menu with the state, Sync now, Pause and Settings), so orOS Drive shows no icon and has no login start of its own. It stays its own program: its folder, settings, sign-in, Explorer folder and uninstaller are the same as above, and the Dropbox sign-in works while orOS holds the sign-in port (orOS passes the answer on). Uninstalling orOS can keep orOS Drive; it then shows its own icon and starts at login again. `orosdrive manage --by <orOS program>` / `orosdrive manage off` is how orOS's setup hands it over and takes it back; only one orOS Drive app runs per user either way.
 
+**Your usual folders in one click.** Once signed in and unlocked, the Folders card offers this computer's Documents, Pictures, Music, Videos, Downloads and Desktop (on Windows wherever they really are, also inside OneDrive). One button adds the ones that exist and are not mirrored yet, after weighing them together against the cloud's free space ("Add anyway" when they don't fit), and on Linux also shows the whole orOS disk at `~/orOS`.
+
 ### What happens to your files
 
 - Changes go both ways: new files, edits, renames (as delete + add) and deletions.

@@ -123,6 +123,9 @@ func TestSaveWithoutNetworkWaitsAndGoes(t *testing.T) {
 
 	// A restart before the network is back: the outbox is read again.
 	d = e.wbDisk("usb", net)
+	if st, err := d.Stat("Docs/new/n.txt"); err != nil || !st.Pending {
+		t.Fatalf("after restart the waiting file is not shown: %+v %v", st, err)
+	}
 	if p := d.Pending(); len(p) != 2 {
 		t.Fatalf("after restart: %+v", p)
 	}

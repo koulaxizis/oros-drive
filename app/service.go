@@ -59,6 +59,9 @@ type Status struct {
 	Managed bool `json:"managed"`
 	// MaxFileDefault: the size limit (MB) when settings.maxFileMB is 0.
 	MaxFileDefault int `json:"maxFileDefault"`
+	// Standard: this computer's usual folders not mirrored yet, which
+	// one click adds (STD-1); filled by the settings page's status.
+	Standard []string `json:"standard,omitempty"`
 }
 
 // FolderInfo is a folder's last known state.

@@ -224,6 +224,9 @@ func (u *UI) Handler() http.Handler {
 	})
 	api("/api/status", "GET", func(r *http.Request) (any, error) {
 		st := u.S.Status()
+		if u.S.Folders == nil && st.SignedIn && st.Unlocked {
+			st.Standard, _ = u.S.standardCandidates()
+		}
 		return struct {
 			Status
 			Autostart bool `json:"autostart"`
@@ -303,6 +306,16 @@ func (u *UI) Handler() http.Handler {
 			return nil, err
 		}
 		return u.S.AddFolderFit(strings.TrimSpace(in.Path), strings.TrimSpace(in.Name), in.Force)
+	})
+	// STD-1: this computer's usual folders in one click.
+	api("/api/folders/standard", "POST", func(r *http.Request) (any, error) {
+		var in struct {
+			Force bool `json:"force"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			return nil, err
+		}
+		return u.S.AddStandard(in.Force)
 	})
 	folderOp := func(path string, f func(id string, paused bool) error) {
 		api(path, "POST", func(r *http.Request) (any, error) {

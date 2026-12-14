@@ -255,6 +255,9 @@ func hasPrefix(files map[string]vault.Entry, dir string) bool {
 
 // snapshot returns the current manifest (refreshing it when stale).
 func (d *Disk) snapshot() (*vault.Remote, error) {
+	if d.WriteBack {
+		d.loadOutbox() // files saved before a restart are shown at once
+	}
 	if err := d.Refresh(false); err != nil {
 		return nil, err
 	}
