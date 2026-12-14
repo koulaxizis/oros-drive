@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"mime"
 	"path"
 	"sort"
@@ -49,6 +50,19 @@ type Options struct {
 	StableAfter time.Duration // a file changed more recently than this is still being written (default 3 s)
 	BatchFiles  int           // uploads per manifest commit (default 100)
 	BatchBytes  int64         // upload bytes per manifest commit (default 256 MB)
+	// ChurnEvery: a file this engine sent up less than this ago, and
+	// that changed again, waits for the rest of it (default 2 min).
+	// REAPER's .oros-lock is rewritten every minute; each upload is a
+	// write of the whole manifest, and orOS gives up a sync after three
+	// refused writes, so a minute-by-minute writer starves it (CHURN-1).
+	// Only small files wait (up to ChurnMax, heartbeat and lock files);
+	// new files, deletions and bigger files (a saved .rpp) never wait.
+	ChurnEvery time.Duration
+	ChurnMax   int64 // default 64 KB
+	// ConflictWait: the pause before a pass re-runs after a refused
+	// manifest write, so the other writer's sync can finish (default
+	// 10 s plus up to 20 s at random; negative = none).
+	ConflictWait time.Duration
 }
 
 func (o Options) withDefaults() Options {
@@ -66,6 +80,15 @@ func (o Options) withDefaults() Options {
 	}
 	if o.BatchBytes <= 0 {
 		o.BatchBytes = 256 << 20
+	}
+	if o.ChurnEvery == 0 {
+		o.ChurnEvery = 2 * time.Minute
+	}
+	if o.ChurnMax <= 0 {
+		o.ChurnMax = 64 << 10
+	}
+	if o.ConflictWait == 0 {
+		o.ConflictWait = 10 * time.Second
 	}
 	return o
 }
@@ -133,14 +156,17 @@ func heldSig(list []HeldDelete) string {
 
 // Result sums up a pass.
 type Result struct {
-	Uploaded      int                      `json:"uploaded"`
-	Downloaded    int                      `json:"downloaded"`
-	DeletedLocal  int                      `json:"deletedLocal"`
-	DeletedRemote int                      `json:"deletedRemote"`
-	Conflicts     int                      `json:"conflicts"`
-	Failed        int                      `json:"failed"`
-	Busy          bool                     `json:"busy"` // files were still being written: run again soon
-	Folders       map[string]*FolderStatus `json:"folders"`
+	Uploaded      int  `json:"uploaded"`
+	Downloaded    int  `json:"downloaded"`
+	DeletedLocal  int  `json:"deletedLocal"`
+	DeletedRemote int  `json:"deletedRemote"`
+	Conflicts     int  `json:"conflicts"`
+	Failed        int  `json:"failed"`
+	Busy          bool `json:"busy"` // files were still being written: run again soon
+	// Later: files that change again and again wait (CHURN-1); run
+	// again after this long.
+	Later   time.Duration            `json:"later,omitempty"`
+	Folders map[string]*FolderStatus `json:"folders"`
 }
 
 // Engine runs passes. One pass at a time.
@@ -163,8 +189,11 @@ type Engine struct {
 	// Progress, when set, hears how far a pass's uploads are: once
 	// when they start and after each file. Called with no lock held.
 	Progress func(Progress)
+	// Sleep waits before a re-run after a conflict; nil = time.Sleep.
+	Sleep func(time.Duration)
 
-	mu sync.Mutex
+	mu   sync.Mutex
+	upAt map[string]time.Time // vault path → when this engine last sent it up (CHURN-1)
 }
 
 // Progress is how far a pass's uploads are. Before the first call of a
@@ -188,6 +217,22 @@ type FolderProgress struct {
 }
 
 var ErrTooManyConflicts = errors.New("the vault kept changing during the sync; will try again")
+
+// conflictPause lets the writer that beat this pass finish its own
+// sync (orOS pulls, merges and pushes the whole manifest) before this
+// pass reads again; re-reading at once can win every race against it.
+func (e *Engine) conflictPause() {
+	d := e.Opt.withDefaults().ConflictWait
+	if d < 0 {
+		return
+	}
+	d += time.Duration(rand.Int64N(int64(2*d) + 1))
+	if e.Sleep != nil {
+		e.Sleep(d)
+		return
+	}
+	time.Sleep(d)
+}
 
 func (e *Engine) folder(p Pair) Folder {
 	if e.Folder != nil {
@@ -225,6 +270,7 @@ func (e *Engine) Sync(pairs []Pair, approve map[string]string) (*Result, error) 
 		res, err := e.pass(remote, pairs, approve)
 		if errors.Is(err, vault.ErrConflict) {
 			if tries < 2 {
+				e.conflictPause()
 				continue
 			}
 			return res, ErrTooManyConflicts
@@ -488,6 +534,12 @@ func (e *Engine) planFolder(p *Pair, f Folder, st *State, remote *vault.Remote, 
 				fs.LocalOnly = append(fs.LocalOnly, s.rel)
 				continue
 			}
+			if wait := e.churnWait(p.Remote+"/"+s.rel, s.ent.H != "" && s.lf.Size <= opt.ChurnMax, opt); wait > 0 {
+				if res.Later == 0 || wait < res.Later {
+					res.Later = wait
+				}
+				continue
+			}
 			todo = append(todo, &work{pair: p, st: st, f: f, rel: s.rel, hash: s.lf.Hash, size: s.lf.Size, mtime: s.lf.MTime})
 		case Conflict:
 			if s.lf.Size > opt.MaxFileSize {
@@ -719,6 +771,10 @@ func (e *Engine) commit(remote *vault.Remote, todo []*work, opt Options, res *Re
 				continue
 			}
 			w.st.Files[w.rel] = &Record{Size: w.size, MTime: w.mtime, Local: w.hash, Base: w.hash}
+			if e.upAt == nil {
+				e.upAt = map[string]time.Time{}
+			}
+			e.upAt[w.pair.Remote+"/"+w.rel] = e.now()
 			if w.copyOf == "" {
 				res.Uploaded++
 				e.log("upload", w.pair.Name(), w.rel, "")
@@ -763,6 +819,23 @@ func (e *Engine) settled(w *work, opt Options) ([]byte, FileInfo, bool) {
 		return nil, after, false
 	}
 	return data, after, true
+}
+
+// churnWait: how long an upload of full waits (CHURN-1). Only a small
+// file that is in the cloud already and that this engine sent up less
+// than ChurnEvery ago waits; a new file goes at once.
+func (e *Engine) churnWait(full string, inCloud bool, opt Options) time.Duration {
+	if !inCloud || opt.ChurnEvery <= 0 {
+		return 0
+	}
+	at, ok := e.upAt[full]
+	if !ok {
+		return 0
+	}
+	if since := e.now().Sub(at); since >= 0 && since < opt.ChurnEvery {
+		return opt.ChurnEvery - since
+	}
+	return 0
 }
 
 func readAll(f Folder, rel string) ([]byte, error) {
