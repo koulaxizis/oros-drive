@@ -743,7 +743,9 @@ func (d *Disk) putNow(p, local, base string) (Info, error) {
 	if fi.Size() > d.maxFile() {
 		return Info{}, ErrTooBig
 	}
-	plain, err := os.ReadFile(local)
+	// Read with room to seal in place: a big file takes its size in
+	// memory once, not twice (Drive study Δ3).
+	buf, n, err := vault.ReadOwned(local)
 	if err != nil {
 		return Info{}, err
 	}
@@ -761,7 +763,7 @@ func (d *Disk) putNow(p, local, base string) (Info, error) {
 	if i := strings.IndexByte(mt, ';'); i >= 0 {
 		mt = mt[:i]
 	}
-	e, err := d.Vault.Upload(r, plain, mt)
+	e, err := d.Vault.UploadOwned(r, buf, n, mt)
 	if err != nil {
 		return Info{}, err
 	}
@@ -788,7 +790,7 @@ func (d *Disk) putNow(p, local, base string) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	d.keep(e.H, plain)
+	d.keepFile(e.H, local)
 	return d.info(p, e), nil
 }
 
@@ -938,6 +940,38 @@ func (d *Disk) keep(hash string, plain []byte) {
 	} else {
 		os.Remove(tmp)
 	}
+}
+
+// keepFile is keep from a file, streamed: the copy goes into the cache
+// only when it still has the hash that was uploaded.
+func (d *Disk) keepFile(hash, src string) {
+	if d.CacheDir == "" || d.cached(hash) {
+		return
+	}
+	local := d.objPath(hash)
+	if os.MkdirAll(filepath.Dir(local), 0o700) != nil {
+		return
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return
+	}
+	defer in.Close()
+	tmp := local + ".part"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o400)
+	if err != nil {
+		return
+	}
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(out, h), in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && hex.EncodeToString(h.Sum(nil)) == hash && os.Rename(tmp, local) == nil {
+		d.prune(local)
+		return
+	}
+	os.Remove(tmp)
 }
 
 // PutReader is Put from a stream (DocumentsProvider writes).
