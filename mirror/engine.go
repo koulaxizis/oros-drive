@@ -675,9 +675,27 @@ func (e *Engine) commit(remote *vault.Remote, todo []*work, opt Options, res *Re
 				continue
 			}
 			if vault.SHA256Hex(data) != w.hash {
-				res.Busy = true // changed since the scan: next pass
-				tell(w)
-				continue
+				// Changed since the scan. A file rewritten again and
+				// again (REAPER's .oros-lock every 60 s) would never
+				// get in if only the scanned content could go up, so
+				// the content read now goes up, if it is whole: the
+				// same size and time before and after the read and
+				// not written in the last StableAfter (UP-NOW). The
+				// plan still holds: the cloud side is the one this
+				// pass read, and a local change only makes the local
+				// side newer. A conflict copy (our own write) must
+				// still be what we wrote.
+				var fi FileInfo
+				ok := false
+				if w.copyOf == "" {
+					data, fi, ok = e.settled(w, opt)
+				}
+				if !ok {
+					res.Busy = true // still being written: next pass
+					tell(w)
+					continue
+				}
+				w.hash, w.size, w.mtime = vault.SHA256Hex(data), fi.Size, fi.MTime
 			}
 			ent, err := e.Vault.Upload(remote, data, mimeOf(w.rel))
 			if err != nil {
@@ -721,6 +739,30 @@ func (e *Engine) commit(remote *vault.Remote, todo []*work, opt Options, res *Re
 		}
 	}
 	return nil
+}
+
+// settled reads the file again between two looks at it: the content
+// comes back only when both looks agree (size and time), the size is
+// what was read and the file has rested for StableAfter, so it is the
+// whole file as it stands now and can go up in place of the content
+// the scan hashed.
+func (e *Engine) settled(w *work, opt Options) ([]byte, FileInfo, bool) {
+	before, err := w.f.Stat(w.rel)
+	if err != nil || !before.Regular || before.Size > opt.MaxFileSize {
+		return nil, before, false
+	}
+	data, err := readAll(w.f, w.rel)
+	if err != nil {
+		return nil, before, false
+	}
+	after, err := w.f.Stat(w.rel)
+	if err != nil || after != before || after.Size != int64(len(data)) {
+		return nil, after, false
+	}
+	if age := e.now().Sub(time.Unix(0, after.MTime)); age >= 0 && age < opt.StableAfter {
+		return nil, after, false
+	}
+	return data, after, true
 }
 
 func readAll(f Folder, rel string) ([]byte, error) {

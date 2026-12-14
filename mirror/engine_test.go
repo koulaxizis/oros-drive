@@ -783,3 +783,65 @@ func TestProgressCountsUploads(t *testing.T) {
 		t.Fatalf("idle pass %+v", got)
 	}
 }
+
+// UP-NOW: a small file rewritten again and again (REAPER rewrites its
+// .oros-lock every 60 s) changed between the scan and the upload on
+// every pass, so it never reached the cloud. The content as it stands
+// at upload time goes up when it is whole and rested; one still being
+// written waits for the next pass, and a conflict copy must still be
+// what the engine wrote.
+func TestFileRewrittenBeforeItsUploadStillGoesUp(t *testing.T) {
+	e := newEnv(t)
+	a := e.device("a")
+	la := a.folder("music", R)
+	write(t, la, "song.rpp.oros-lock", "pid 1 t 1")
+	p := filepath.Join(la, "song.rpp.oros-lock")
+	rewrite := func(text string, at time.Time) {
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	once := false
+	a.Progress = func(Progress) {
+		if !once {
+			once = true
+			rewrite("pid 1 t 2 (rewritten)", time.Now().Add(-time.Minute))
+		}
+	}
+	r := a.sync()
+	if r.Uploaded != 1 || r.Busy {
+		t.Fatalf("%+v", r)
+	}
+	if got := e.cloud()[R+"/song.rpp.oros-lock"]; got != "pid 1 t 2 (rewritten)" {
+		t.Fatalf("cloud has %q", got)
+	}
+	// The record is the content that went up: the next pass is quiet.
+	a.Progress = nil
+	if r := a.sync(); r.Uploaded != 0 || r.Busy {
+		t.Fatalf("second pass %+v", r)
+	}
+
+	// Rewritten just now (still being written): it waits, nothing goes up.
+	write(t, la, "song.rpp.oros-lock", "pid 1 t 3")
+	once = false
+	a.Opt.StableAfter = time.Hour
+	a.Progress = func(Progress) {
+		if !once {
+			once = true
+			rewrite("pid 1 t 4", time.Now())
+		}
+	}
+	// The scan itself must see the t 3 write as rested.
+	old := time.Now().Add(-2 * time.Hour)
+	os.Chtimes(p, old, old)
+	r = a.sync()
+	if r.Uploaded != 0 || !r.Busy {
+		t.Fatalf("fresh rewrite %+v", r)
+	}
+	if got := e.cloud()[R+"/song.rpp.oros-lock"]; got != "pid 1 t 2 (rewritten)" {
+		t.Fatalf("cloud has %q", got)
+	}
+}
