@@ -23,6 +23,19 @@ type MountInfo struct {
 	// Keep: the full copy's progress, on systems that have it (the
 	// Windows Explorer folder, KEEP-1).
 	Keep *cloudfiles.KeepReport `json:"keep,omitempty"`
+	// Waiting: files saved in the folder without the network, waiting
+	// to go up (Linux, vdisk VD-WB); Offline: the folder shows the last
+	// list it read because the cloud does not answer.
+	Waiting int  `json:"waiting,omitempty"`
+	Offline bool `json:"offline,omitempty"`
+}
+
+// outboxOf fills Waiting and Offline from the disk in use.
+func outboxOf(m *MountInfo, d *vdisk.Disk) {
+	if d == nil || !m.Mounted {
+		return
+	}
+	m.Waiting, m.Offline = len(d.Pending()), d.Offline()
 }
 
 // keepMount is a mounted disk that can keep a full copy (cloudfiles).
@@ -125,7 +138,8 @@ func (s *Service) diskLocked() (*vdisk.Disk, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.disk = &vdisk.Disk{Vault: vault.New(st, nil).WithKeys(k), CacheDir: cache, MaxFile: int64(maxFileMB(s.settings.MaxFileMB)) << 20}
+	s.disk = &vdisk.Disk{Vault: vault.New(st, nil).WithKeys(k), CacheDir: cache, MaxFile: int64(maxFileMB(s.settings.MaxFileMB)) << 20,
+		WriteBack: diskWriteBack}
 	s.diskKey = s.vkey
 	return s.disk, nil
 }

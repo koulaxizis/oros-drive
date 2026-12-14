@@ -33,6 +33,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/koulaxizis/oros-drive/mirror"
@@ -64,6 +65,8 @@ type Info struct {
 	Cached bool      `json:"cached,omitempty"` // downloaded on this device
 	Pinned bool      `json:"pinned,omitempty"` // kept offline (a pin or under one)
 	Listed bool      `json:"listed,omitempty"` // VD-DIR: a folder the manifest lists (or one inside it does)
+	// Pending: saved here, waiting in the outbox to go up (VD-WB).
+	Pending bool `json:"pending,omitempty"`
 }
 
 // Disk is the vault seen as a file system. Safe for concurrent use.
@@ -73,6 +76,10 @@ type Disk struct {
 	MaxCache int64         // bytes kept in the cache; 0 = 2 GB
 	MaxFile  int64         // largest file written; 0 = 500 MB
 	TTL      time.Duration // how long a read manifest counts as current; 0 = 30 s
+	// WriteBack keeps the disk working without the network (outbox.go,
+	// VD-WB): reads use the manifest in hand and saves that cannot go
+	// up wait in the outbox. The Linux folder sets it.
+	WriteBack bool
 
 	mu      sync.Mutex
 	remote  *vault.Remote
@@ -82,6 +89,13 @@ type Disk struct {
 	pins    map[string]bool // offline paths (pins.go); nil until read
 	fetchMu sync.Mutex      // one download at a time per disk
 	now     func() time.Time
+
+	pending map[string]*pendingWrite // the outbox, by disk path (outbox.go)
+	landed  map[string]landed
+	offline bool
+	outOnce sync.Once
+	outMu   sync.Mutex // one write through the outbox at a time
+	sending atomic.Bool
 }
 
 func (d *Disk) clock() time.Time {
@@ -202,6 +216,15 @@ func (d *Disk) Refresh(force bool) error {
 	}
 	r, err := d.Vault.FetchManifest()
 	if err != nil {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.WriteBack && !force && d.remote != nil {
+			// VD-WB: no answer from the cloud; keep showing the copy
+			// in hand and ask again after TTL. Every change still reads
+			// the manifest first, so nothing is written on this copy.
+			d.offline, d.fetched = true, d.clock()
+			return nil
+		}
 		return err
 	}
 	d.setRemote(r)
@@ -210,7 +233,7 @@ func (d *Disk) Refresh(force bool) error {
 
 func (d *Disk) setRemote(r *vault.Remote) {
 	d.mu.Lock()
-	d.remote, d.fetched = r, d.clock()
+	d.remote, d.fetched, d.offline = r, d.clock(), false
 	// A folder made here is shown until the manifest lists it or a
 	// file lands in it.
 	for dir := range d.dirs {
@@ -257,7 +280,7 @@ func (d *Disk) isDir(r *vault.Remote, p string) bool {
 	if p == Root || d.dirs[p] {
 		return true
 	}
-	return hasPrefix(r.Files, p) || liveDirUnder(r, p)
+	return hasPrefix(r.Files, p) || liveDirUnder(r, p) || d.pendingUnder(p)
 }
 
 func (d *Disk) info(p string, e vault.Entry) Info {
@@ -279,6 +302,9 @@ func (d *Disk) Stat(p string) (Info, error) {
 	defer d.mu.Unlock()
 	if s, ok := d.scratch[p]; ok {
 		return d.scratchInfo(p, s), nil
+	}
+	if pw := d.pending[p]; pw != nil {
+		return d.pendingInfo(pw), nil
 	}
 	if e, ok := r.Files[p]; ok {
 		i := d.info(p, e)
@@ -345,6 +371,16 @@ func (d *Disk) List(dir string) ([]Info, error) {
 	for p, sf := range d.scratch {
 		if path.Dir(p) == dir {
 			seen[path.Base(p)] = d.scratchInfo(p, sf)
+		}
+	}
+	for p, pw := range d.pending {
+		if !strings.HasPrefix(p, dir+"/") {
+			continue
+		}
+		if path.Dir(p) == dir {
+			seen[path.Base(p)] = d.pendingInfo(pw)
+		} else {
+			add(p, nil) // a folder that holds an outbox file
 		}
 	}
 	out := make([]Info, 0, len(seen))
@@ -477,6 +513,10 @@ func (d *Disk) Fetch(p string) (string, Info, error) {
 	if sf, ok := d.scratch[p]; ok {
 		d.mu.Unlock()
 		return sf.local, d.scratchInfo(p, sf), nil
+	}
+	if pw := d.pending[p]; pw != nil {
+		d.mu.Unlock()
+		return pw.local, d.pendingInfo(pw), nil
 	}
 	e, ok := r.Files[p]
 	dir := !ok && d.isDir(r, p)
@@ -669,7 +709,18 @@ func nameOK(p string) bool {
 // Put stores the content of local at p. base is the hash the writer
 // started from ("" for a new file or a full overwrite of an unknown
 // one): when the file changed elsewhere since, both versions are kept.
+//
+// With WriteBack, a save that cannot go up now waits in the outbox and
+// counts as saved (VD-WB).
 func (d *Disk) Put(p, local, base string) (Info, error) {
+	if d.WriteBack {
+		return d.putBack(p, local, base)
+	}
+	return d.putNow(p, local, base)
+}
+
+// putNow uploads and commits at once.
+func (d *Disk) putNow(p, local, base string) (Info, error) {
 	if p = Clean(p); p == "" || p == Root {
 		return Info{}, ErrBadName
 	}
@@ -1001,6 +1052,41 @@ func (d *Disk) Remove(p string, all bool) error {
 	if err != nil {
 		return err
 	}
+	// VD-WB: outbox files at or under p go with it (a folder only with
+	// all); what the cloud holds there is then removed as below.
+	d.outMu.Lock()
+	d.mu.Lock()
+	var drop []*pendingWrite
+	for q, pw := range d.pending {
+		if q == p || strings.HasPrefix(q, p+"/") {
+			drop = append(drop, pw)
+		}
+	}
+	if !all && len(drop) > 0 && d.pending[p] == nil {
+		d.mu.Unlock()
+		d.outMu.Unlock()
+		return ErrNotEmpty
+	}
+	for _, pw := range drop {
+		delete(d.pending, pw.Path)
+	}
+	d.mu.Unlock()
+	d.outMu.Unlock()
+	for _, pw := range drop {
+		d.removePending(pw)
+	}
+	if len(drop) > 0 {
+		if _, inCloud := r.Files[p]; !inCloud && !hasPrefix(r.Files, p) && !liveDirUnder(r, p) {
+			d.mu.Lock()
+			for q := range d.dirs {
+				if q == p || strings.HasPrefix(q, p+"/") {
+					delete(d.dirs, q)
+				}
+			}
+			d.mu.Unlock()
+			return nil
+		}
+	}
 	d.mu.Lock()
 	seen := map[string]string{}
 	var listed []string // VD-DIR: folders at or under p the manifest lists
@@ -1127,6 +1213,70 @@ func (d *Disk) Rename(from, to string) error {
 	if err != nil {
 		return err
 	}
+	if d.WriteBack {
+		d.outMu.Lock()
+		defer d.outMu.Unlock()
+	}
+	// VD-WB: outbox files at or under from move with it, after the
+	// cloud's part moved (or at once when the cloud holds none of it).
+	d.mu.Lock()
+	var moving []*pendingWrite
+	for q, pw := range d.pending {
+		if q == from || strings.HasPrefix(q, from+"/") {
+			moving = append(moving, pw)
+		}
+	}
+	_, cloudFile := r.Files[from]
+	inCloud := cloudFile || hasPrefix(r.Files, from) || liveDirUnder(r, from)
+	d.mu.Unlock()
+	movePending := func() error {
+		for _, pw := range moving {
+			np := to + strings.TrimPrefix(pw.Path, from)
+			base := pw.Base // its cloud version moved with it
+			if !inCloud {
+				base = ""
+				if e, ok := r.Files[np]; ok {
+					base = e.H // the rename replaces what the cloud holds there
+				}
+			}
+			if err := d.movePending(pw, np, base); err != nil {
+				return err
+			}
+		}
+		if !inCloud {
+			d.mu.Lock()
+			for q := range d.dirs {
+				if q == from || strings.HasPrefix(q, from+"/") {
+					delete(d.dirs, q)
+					d.dirs[to+strings.TrimPrefix(q, from)] = true
+				}
+			}
+			d.mu.Unlock()
+		}
+		return nil
+	}
+	if len(moving) > 0 && !inCloud {
+		return movePending()
+	}
+	if err := d.renameCloud(r, from, to); err != nil {
+		return err
+	}
+	if cloudFile {
+		// rename(2) replaces the target: an outbox file waiting there
+		// is replaced too.
+		d.mu.Lock()
+		old := d.pending[to]
+		delete(d.pending, to)
+		d.mu.Unlock()
+		if old != nil {
+			d.removePending(old)
+		}
+	}
+	return movePending()
+}
+
+// renameCloud moves what the manifest holds at from to to.
+func (d *Disk) renameCloud(r *vault.Remote, from, to string) error {
 	d.mu.Lock()
 	_, isFile := r.Files[from]
 	isDir := !isFile && d.isDir(r, from)

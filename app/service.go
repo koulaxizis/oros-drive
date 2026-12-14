@@ -234,6 +234,9 @@ func (s *Service) Status() Status {
 		Update:  s.update, Signal: s.signal, Managed: managedActive(s.settings.ManagedBy),
 		MaxFileDefault: DefaultMaxFileMB(),
 	}
+	if s.diskKey == s.vkey {
+		outboxOf(&st.Mount, s.disk)
+	}
 	st.Settings.Folders = append([]mirror.Pair{}, s.settings.Folders...)
 	for id, f := range s.folders {
 		st.Folders[id] = FolderInfo{f}

@@ -124,8 +124,19 @@ func sub(name string) (string, error) {
 	return filepath.Join(d, name), nil
 }
 
-// DefaultDevice is the computer's name, made safe as a folder name.
+// DeviceEnv names the device for a system whose computer name is the
+// same everywhere: every orOS USB stick and installed orOS is called
+// "oros", so they would all write into one Drive/oros folder (DEV-ID,
+// Chris 2026-12-14). orOS USB sets it ("orOS USB 3f2a", from its data
+// partition); a saved name in app.json still wins.
+const DeviceEnv = "OROS_DRIVE_DEVICE"
+
+// DefaultDevice is the computer's name, made safe as a folder name:
+// DeviceEnv when set, otherwise the host name.
 func DefaultDevice() string {
+	if d := CleanName(os.Getenv(DeviceEnv)); d != "" {
+		return d
+	}
 	h, _ := os.Hostname()
 	h = CleanName(strings.SplitN(h, ".", 2)[0])
 	if h == "" {

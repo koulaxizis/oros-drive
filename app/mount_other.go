@@ -5,6 +5,9 @@ package app
 // The orOS disk as a folder: Linux (FUSE) and Windows (Cloud Files) only.
 const mountSupported = false
 
+// diskWriteBack: no outbox here (vdisk VD-WB is for the Linux folder).
+const diskWriteBack = false
+
 func (s *Service) syncMount() {}
 func (s *Service) unmount()   {}
 

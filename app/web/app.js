@@ -50,6 +50,7 @@ var T = {
     diskKeep: "Keep a copy of every file on this computer",
     diskKeepNote: "Files download in the background and stay ready to open, also without internet. At least 5 GB of the disk always stays free. What you change in the folder is uploaded to orOS as always. In Explorer, right-click › \u201cAlways keep on this device\u201d or \u201cFree up space\u201d works for single folders too.",
     keepLeft: "Copy: {n} files ({s}) still to download.", keepDone: "Copy: every file is on this computer.",
+    diskWaiting: "{n} saved without the network, sent when it is back.", diskOffline: "No connection: the folder shows the last list it read; saves are kept.",
     keepNoSpace: "Copy paused: less than 5 GB would stay free on this disk.",
     heldGone: "{n} files were deleted in orOS. Here they are only shortcuts to the orOS copy, which is gone. So many at once wait for you: nothing is deleted until you say so.",
     heldLost: "{n} files are missing from this folder but are still in orOS. So many at once wait for you: nothing is deleted in orOS until you say so.",
@@ -144,6 +145,7 @@ var T = {
     diskKeep: "Κράτα αντίγραφο όλων των αρχείων σε αυτόν τον υπολογιστή",
     diskKeepNote: "Τα αρχεία κατεβαίνουν στο παρασκήνιο και είναι πάντα έτοιμα να ανοίξουν, και χωρίς internet. Μένουν πάντα τουλάχιστον 5 GB ελεύθερα στον δίσκο. Ό,τι αλλάζεις στον φάκελο ανεβαίνει στο orOS όπως πάντα. Στην Εξερεύνηση, δεξί κλικ › «Να διατηρείται πάντα σε αυτή τη συσκευή» ή «Αποδέσμευση χώρου» δουλεύει και για μεμονωμένους φακέλους.",
     keepLeft: "Αντίγραφο: απομένουν {n} αρχεία ({s}) για κατέβασμα.", keepDone: "Αντίγραφο: όλα τα αρχεία είναι σε αυτόν τον υπολογιστή.",
+    diskWaiting: "{n} αποθηκεύτηκαν χωρίς σύνδεση, ανεβαίνουν μόλις επιστρέψει.", diskOffline: "Χωρίς σύνδεση: ο φάκελος δείχνει την τελευταία λίστα που διάβασε· οι αποθηκεύσεις κρατιούνται.",
     keepNoSpace: "Το αντίγραφο σταμάτησε: θα έμεναν λιγότερα από 5 GB ελεύθερα στον δίσκο.",
     heldGone: "{n} αρχεία σβήστηκαν στο orOS. Εδώ είναι μόνο συντομεύσεις προς το αντίγραφο του orOS, που δεν υπάρχει πια. Τόσα μαζί περιμένουν εσένα: τίποτα δεν σβήνεται αν δεν το πεις.",
     heldLost: "{n} αρχεία λείπουν από αυτόν τον φάκελο αλλά υπάρχουν ακόμη στο orOS. Τόσα μαζί περιμένουν εσένα: τίποτα δεν σβήνεται στο orOS αν δεν το πεις.",
@@ -321,6 +323,9 @@ function renderDisk() {
   if (!kp.hidden) {
     kp.textContent = k.noSpace ? t("keepNoSpace") : k.waiting ? t("keepLeft", { n: k.waiting, s: size(k.bytes) }) : t("keepDone");
   }
+  var w = $("disk-wait");
+  w.hidden = !(m.mounted && (m.waiting || m.offline));
+  if (!w.hidden) w.textContent = [m.offline ? t("diskOffline") : "", m.waiting ? t("diskWaiting", { n: m.waiting }) : ""].filter(Boolean).join(" ");
   $("btn-disk-open").hidden = !m.mounted;
   if (m.error) msg("disk-msg", m.error, true);
   else if (m.mounted) msg("disk-msg", t("diskMounted", { p: m.path }));

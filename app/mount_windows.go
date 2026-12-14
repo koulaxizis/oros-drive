@@ -17,6 +17,10 @@ import (
 // The orOS disk in Explorer: a Cloud Files sync root (wave 6).
 var mountSupported = cloudfiles.Supported()
 
+// diskWriteBack: the Explorer folder keeps its own placeholders and
+// retries its passes; no vdisk outbox (VD-WB) here.
+const diskWriteBack = false
+
 // cfState is where the engine keeps what both sides agreed on, one
 // file per folder.
 func cfState(dir string) string {
