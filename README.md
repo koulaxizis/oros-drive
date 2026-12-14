@@ -18,6 +18,8 @@ The app then lives in the tray, as the orOS mark in reverse colours (a gold tile
 
 **Your usual folders in one click.** Once signed in and unlocked, the Folders card offers this computer's Documents, Pictures, Music, Videos, Downloads and Desktop (on Windows wherever they really are, also inside OneDrive). One button adds the ones that exist and are not mirrored yet, after weighing them together against the cloud's free space ("Add anyway" when they don't fit), and on Linux also shows the whole orOS disk at `~/orOS`.
 
+**Set up from orOS, without signing in again.** orOS on the same computer (installed, Portable or orOS USB) can hand this app the sign-in and passphrase it already has (Settings or Files in orOS, through its launcher; `orosdrive pair` on standard input). This is the same bundle orOS's "Add a browser" gives a new browser. The sign-in is checked with the cloud before anything is saved. The passphrase only unlocks the vault key and is never stored. With the usual folders asked for, they follow in the same step. Because orOS uses the same sign-in, signing out here only forgets it and never revokes it, so orOS stays signed in. A sign-in of the app's own clears that mark. A Drive already signed in to another account refuses.
+
 ### What happens to your files
 
 - Changes go both ways: new files, edits, renames (as delete + add) and deletions.

@@ -56,6 +56,10 @@ type Settings struct {
 	// SOS: when this computer's orOS Drive erased itself after an SOS in
 	// orOS (unix ms; SOS-1), so the page can say why it is signed out.
 	SOS int64 `json:"sos,omitempty"`
+	// SharedSignIn: the sign-in came from orOS on this computer (PAIR-D,
+	// app/pair.go) and orOS uses it too, so signing out here only forgets
+	// it and never revokes it. A sign-in of this app's own clears it.
+	SharedSignIn bool `json:"sharedSignIn,omitempty"`
 }
 
 func settingsFile() (string, error) {

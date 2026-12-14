@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -483,5 +484,43 @@ func cmdManage(args []string) error {
 	} else {
 		fmt.Printf("orOS (%s) now starts orOS Drive and shows it in its tray icon.\n", by)
 	}
+	return nil
+}
+
+// cmdPair takes orOS's sign-in on standard input (PAIR-D, app/pair.go):
+// {"bundle": <sync.js pairBundle>}. It prints the result as JSON.
+func cmdPair(args []string) error {
+	fs := flag.NewFlagSet("pair", flag.ExitOnError)
+	standard := fs.Bool("standard", false, "also mirror the usual folders (Documents, Pictures, Music, Videos, Downloads, Desktop)")
+	fs.Parse(args)
+	b, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<16))
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Bundle app.PairBundle `json:"bundle"`
+	}
+	if err := json.Unmarshal(b, &in); err != nil {
+		return app.ErrPairBad
+	}
+	out, running, err := call("pair", map[string]any{"bundle": in.Bundle, "standard": *standard})
+	if running {
+		if err != nil {
+			return err
+		}
+		j, _ := json.Marshal(out)
+		fmt.Println(string(j))
+		return nil
+	}
+	s, err := app.NewService(version)
+	if err != nil {
+		return err
+	}
+	res, err := s.Pair(in.Bundle, *standard)
+	if err != nil {
+		return err
+	}
+	j, _ := json.Marshal(res)
+	fmt.Println(string(j))
 	return nil
 }
