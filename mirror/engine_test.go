@@ -63,7 +63,7 @@ func (e *env) device(name string) *device {
 		Vault:    vault.New(e.store, nil).WithKeys(keys),
 		StateDir: filepath.Join(dir, "state"),
 		Trash:    &DirTrash{Root: filepath.Join(dir, "trash")},
-		Opt:      Options{StableAfter: -1},
+		Opt:      Options{StableAfter: -1, ChurnEvery: -1, ConflictWait: -1},
 	}
 	d.Log = func(ev Event) { d.events = append(d.events, ev) }
 	return d
@@ -843,5 +843,84 @@ func TestFileRewrittenBeforeItsUploadStillGoesUp(t *testing.T) {
 	}
 	if got := e.cloud()[R+"/song.rpp.oros-lock"]; got != "pid 1 t 2 (rewritten)" {
 		t.Fatalf("cloud has %q", got)
+	}
+}
+
+// CHURN-1: a file this engine sent up less than ChurnEvery ago and that
+// changed again waits for the rest of it, so a lock rewritten every
+// minute writes the manifest at most every ChurnEvery; a new file and a
+// deletion go at once.
+func TestFileThatKeepsChangingWaitsItsTurn(t *testing.T) {
+	e := newEnv(t)
+	a := e.device("a")
+	now := time.Now()
+	a.Now = func() time.Time { return now }
+	a.Opt.ChurnEvery = 2 * time.Minute
+	la := a.folder("music", R)
+	write(t, la, "song.rpp.oros-lock", "beat 1")
+	if r := a.sync(); r.Uploaded != 1 || r.Later != 0 {
+		t.Fatalf("first %+v", r)
+	}
+	now = now.Add(time.Minute)
+	write(t, la, "song.rpp.oros-lock", "beat 2")
+	write(t, la, "song.rpp", "a real new file")
+	big := strings.Repeat("x", 70<<10)
+	write(t, la, "big.rpp", big)
+	r := a.sync()
+	if r.Uploaded != 2 || r.Later != time.Minute {
+		t.Fatalf("second %+v", r)
+	}
+	// A bigger file (a saved .rpp) that changes again goes at once.
+	now = now.Add(time.Second)
+	write(t, la, "big.rpp", big+"y")
+	if r := a.sync(); r.Uploaded != 1 || e.cloud()[R+"/big.rpp"] != big+"y" {
+		t.Fatalf("big %+v", r)
+	}
+	c := e.cloud()
+	if c[R+"/song.rpp.oros-lock"] != "beat 1" || c[R+"/song.rpp"] != "a real new file" {
+		t.Fatalf("cloud %v", c)
+	}
+	now = now.Add(time.Minute)
+	if r := a.sync(); r.Uploaded != 1 || r.Later != 0 {
+		t.Fatalf("third %+v", r)
+	}
+	if got := e.cloud()[R+"/song.rpp.oros-lock"]; got != "beat 2" {
+		t.Fatalf("lock %q", got)
+	}
+	// REAPER closes: the lock goes at once, however recent its upload.
+	now = now.Add(time.Second)
+	os.Remove(filepath.Join(la, "song.rpp.oros-lock"))
+	if r := a.sync(); r.DeletedRemote != 1 {
+		t.Fatalf("delete %+v", r)
+	}
+	if _, ok := e.cloud()[R+"/song.rpp.oros-lock"]; ok {
+		t.Fatal("lock still in the cloud")
+	}
+}
+
+// After a refused manifest write the pass waits before it reads again,
+// so the writer that won (orOS) can finish its own sync.
+func TestConflictWaitsBeforeTheRerun(t *testing.T) {
+	e := newEnv(t)
+	a := e.device("a")
+	a.Opt.ConflictWait = 10 * time.Second
+	var slept []time.Duration
+	la := a.folder("docs", R)
+	write(t, la, "a.txt", "a")
+	raced := false
+	a.Progress = func(Progress) {
+		if !raced {
+			raced = true
+			e.put(R+"/other.txt", "from orOS") // another writer beats this pass
+		}
+	}
+	a.Sleep = func(d time.Duration) { slept = append(slept, d) }
+	r := a.sync()
+	if r.Uploaded != 1 || len(slept) != 1 || slept[0] < 10*time.Second || slept[0] > 30*time.Second {
+		t.Fatalf("%+v slept %v", r, slept)
+	}
+	c := e.cloud()
+	if c[R+"/a.txt"] != "a" || c[R+"/other.txt"] != "from orOS" {
+		t.Fatalf("cloud %v", c)
 	}
 }

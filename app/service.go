@@ -943,6 +943,16 @@ func (s *Service) SyncOnce() (busy bool, err error) {
 	return busy, err
 }
 
+// later: how long the last pass's waiting files wait (CHURN-1).
+func (s *Service) later() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.last == nil {
+		return 0
+	}
+	return s.last.Later
+}
+
 // RemoteMoved tells whether another device changed the vault since the
 // last pass (Android's background worker asks before a full pass).
 func (s *Service) RemoteMoved() bool { return s.remoteMoved() }
@@ -1011,6 +1021,9 @@ func (s *Service) Run(ctx context.Context) {
 			retry = time.After(5 * time.Second)
 		default:
 			fail = 0
+			if d := s.later(); d > 0 {
+				retry = time.After(d) // CHURN-1: files that waited go then
+			}
 		}
 	}
 	run()
