@@ -42,8 +42,29 @@ func newEnv(t *testing.T) *env {
 }
 
 // disk is one device's view; every disk shares the env's vault.
+// With a TTL of 1 ns every read sees the other devices' changes, but only
+// if the clock moves between two reads: Windows' clock can return the same
+// time twice, and the copy in hand then counted as current ("still shown
+// on the computer", CI health ci-health#19). ticking never stands still.
 func (e *env) disk(name string) *Disk {
-	return &Disk{Vault: vault.New(e.store, nil).WithKeys(keys), CacheDir: filepath.Join(e.root, name), TTL: time.Nanosecond}
+	return &Disk{Vault: vault.New(e.store, nil).WithKeys(keys), CacheDir: filepath.Join(e.root, name), TTL: time.Nanosecond, now: ticking()}
+}
+
+// ticking is the real clock, a microsecond on from its last answer when
+// the real one has not moved.
+func ticking() func() time.Time {
+	var mu sync.Mutex
+	var last time.Time
+	return func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		t := time.Now()
+		if !t.After(last) {
+			t = last.Add(time.Microsecond)
+		}
+		last = t
+		return t
+	}
 }
 
 // browser writes the vault directly, like orOS does.
