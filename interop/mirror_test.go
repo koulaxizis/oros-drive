@@ -39,7 +39,7 @@ func setupMirror(t *testing.T) *mirrorEnv {
 		Vault:    v,
 		StateDir: filepath.Join(d, "state"),
 		Trash:    &mirror.DirTrash{Root: filepath.Join(d, "trash")},
-		Opt:      mirror.Options{StableAfter: -1, ChurnEvery: -1, ConflictWait: -1},
+		Opt:      mirror.Options{StableAfter: -1, ChurnEvery: -1, ConflictWait: -1, UploadFor: -1},
 	}
 	m.pair = mirror.Pair{ID: "docs", Local: m.local, Remote: vault.RootPath + "/" + driveDir}
 	return m

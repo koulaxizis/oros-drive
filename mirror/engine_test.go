@@ -1,6 +1,7 @@
 package mirror
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -63,7 +64,7 @@ func (e *env) device(name string) *device {
 		Vault:    vault.New(e.store, nil).WithKeys(keys),
 		StateDir: filepath.Join(dir, "state"),
 		Trash:    &DirTrash{Root: filepath.Join(dir, "trash")},
-		Opt:      Options{StableAfter: -1, ChurnEvery: -1, ConflictWait: -1},
+		Opt:      Options{StableAfter: -1, ChurnEvery: -1, ConflictWait: -1, UploadFor: -1},
 	}
 	d.Log = func(ev Event) { d.events = append(d.events, ev) }
 	return d
@@ -922,5 +923,43 @@ func TestConflictWaitsBeforeTheRerun(t *testing.T) {
 	c := e.cloud()
 	if c[R+"/a.txt"] != "a" || c[R+"/other.txt"] != "from orOS" {
 		t.Fatalf("cloud %v", c)
+	}
+}
+
+// ORDER-1: deletions and the smallest files go first, across folders,
+// and a pass stops sending after UploadFor (after a committed batch),
+// so a long queue in Documents never holds back REAPER's lock in Music
+// or the downloads that only the next pass reads.
+func TestSmallFilesFirstAndLongQueuesYield(t *testing.T) {
+	e := newEnv(t)
+	a := e.device("a")
+	now := time.Now()
+	a.Now = func() time.Time { now = now.Add(time.Minute); return now }
+	a.Opt.BatchFiles = 2
+	a.Opt.UploadFor = 3 * time.Minute
+	docs := a.folder("docs", R+"/Documents")
+	music := a.folder("music", R+"/Music")
+	for i := 0; i < 10; i++ {
+		write(t, docs, fmt.Sprintf("queue/%02d.bin", i), strings.Repeat("x", 1000+i))
+	}
+	write(t, music, "song.rpp.oros-lock", "beat")
+	r := a.sync()
+	if !r.Busy || r.Uploaded == 0 || r.Uploaded >= 11 {
+		t.Fatalf("first pass %+v", r)
+	}
+	if _, ok := e.cloud()[R+"/Music/song.rpp.oros-lock"]; !ok {
+		t.Fatal("the lock waited behind the queue")
+	}
+	// A file from orOS reaches this computer in the next pass, while the queue is still going.
+	e.put(R+"/Documents/from-oros.txt", "hello")
+	r = a.sync()
+	if r.Downloaded != 1 {
+		t.Fatalf("second pass %+v", r)
+	}
+	for i := 0; i < 10 && r.Busy; i++ {
+		r = a.sync()
+	}
+	if r.Busy || len(e.cloud()) != 12 {
+		t.Fatalf("queue not drained: %+v, %d in the cloud", r, len(e.cloud()))
 	}
 }
