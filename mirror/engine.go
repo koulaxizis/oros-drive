@@ -63,6 +63,13 @@ type Options struct {
 	// manifest write, so the other writer's sync can finish (default
 	// 10 s plus up to 20 s at random; negative = none).
 	ConflictWait time.Duration
+	// UploadFor: how long one pass keeps sending (default 3 min). The
+	// smallest files and the deletions go first; when the time is up
+	// after a committed batch, the pass ends and the next one starts at
+	// once (Busy), so a long upload queue in one folder no longer holds
+	// back REAPER's lock in another, a new small file or the downloads
+	// that only a new pass reads (ORDER-1). Negative = no limit.
+	UploadFor time.Duration
 }
 
 func (o Options) withDefaults() Options {
@@ -89,6 +96,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.ConflictWait == 0 {
 		o.ConflictWait = 10 * time.Second
+	}
+	if o.UploadFor == 0 {
+		o.UploadFor = 3 * time.Minute
 	}
 	return o
 }
@@ -673,6 +683,15 @@ func mimeOf(rel string) string {
 // commit uploads and removes in batches, one conditional manifest
 // write per batch. State is updated only for batches the cloud took.
 func (e *Engine) commit(remote *vault.Remote, todo []*work, opt Options, res *Result) error {
+	// ORDER-1: deletions first, then the smallest files, so one big or
+	// long queue never keeps a small change waiting.
+	sort.SliceStable(todo, func(i, j int) bool {
+		if todo[i].delete != todo[j].delete {
+			return todo[i].delete
+		}
+		return todo[i].size < todo[j].size
+	})
+	start := e.now()
 	var pr Progress
 	per := map[string]FolderProgress{}
 	for _, w := range todo {
@@ -704,7 +723,11 @@ func (e *Engine) commit(remote *vault.Remote, todo []*work, opt Options, res *Re
 		}
 	}
 	tell(nil)
-	for len(todo) > 0 {
+	for first := true; len(todo) > 0; first = false {
+		if !first && opt.UploadFor > 0 && e.now().Sub(start) >= opt.UploadFor {
+			res.Busy = true // the rest goes in the next pass, after its downloads
+			break
+		}
 		var batch []*work
 		var bytes int64
 		for len(todo) > 0 && len(batch) < opt.BatchFiles && (len(batch) == 0 || bytes+todo[0].size <= opt.BatchBytes) {
