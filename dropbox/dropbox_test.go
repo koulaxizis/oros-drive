@@ -178,7 +178,7 @@ func (f *fakeDropbox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonOut(w, 200, map[string]any{"entries": entries, "has_more": end < len(keys), "cursor": fmt.Sprint(end)})
 	case "users/get_current_account":
-		jsonOut(w, 200, map[string]any{"email": "user@example.com", "name": map[string]string{"display_name": "Test User"}})
+		jsonOut(w, 200, map[string]any{"account_id": "dbid:AAH4f99T0taONIb-OurWxbNQ6ywGRopQngc", "email": "user@example.com", "name": map[string]string{"display_name": "Test User"}})
 	case "users/get_space_usage":
 		jsonOut(w, 200, f.space)
 	case "auth/token/revoke":
@@ -379,7 +379,7 @@ func TestOAuth(t *testing.T) {
 	if err != nil || tok.Refresh != "ref1" {
 		t.Fatalf("%+v %v", tok, err)
 	}
-	if a, err := c.CurrentAccount(); err != nil || a.Email != "user@example.com" {
+	if a, err := c.CurrentAccount(); err != nil || a.Email != "user@example.com" || a.ID != "dbid:AAH4f99T0taONIb-OurWxbNQ6ywGRopQngc" {
 		t.Fatalf("%+v %v", a, err)
 	}
 }

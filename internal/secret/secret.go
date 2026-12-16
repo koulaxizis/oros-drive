@@ -38,7 +38,11 @@ type VaultKey struct {
 	// unwrapped. A different key file in the cloud means the vault
 	// was reset or rebuilt: the key is not used to create anything.
 	KeyFile string `json:"keyFile"`
-	Account string `json:"account,omitempty"` // the cloud account it came from
+	Account string `json:"account,omitempty"` // the cloud account it came from (shown; WebDAV: its identity)
+	// AccountID is the Dropbox account_id the key came from. A Dropbox
+	// key is matched to a sign-in by this alone, never by the email
+	// (ACCT-1); a key saved without it is not kept across a new sign-in.
+	AccountID string `json:"accountId,omitempty"`
 }
 
 type vaultKeyJSON struct {
