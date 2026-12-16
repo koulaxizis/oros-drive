@@ -512,8 +512,12 @@ func (c *Client) ListInfo(prefix string) ([]vault.ObjectInfo, error) {
 	}
 }
 
-// Account is the signed-in user (for "status").
+// Account is the signed-in user. ID (account_id) is the only thing
+// that names a Dropbox account: one email can belong to several
+// accounts (Dropbox workspaces) and can change, so Email and Name are
+// for showing only (ACCT-1).
 type Account struct {
+	ID    string
 	Email string
 	Name  string
 }
@@ -536,6 +540,7 @@ func (c *Client) CurrentAccount() (*Account, error) {
 	}
 	defer res.Body.Close()
 	var a struct {
+		ID    string `json:"account_id"`
 		Email string `json:"email"`
 		Name  struct {
 			Display string `json:"display_name"`
@@ -544,7 +549,7 @@ func (c *Client) CurrentAccount() (*Account, error) {
 	if err := json.NewDecoder(res.Body).Decode(&a); err != nil {
 		return nil, err
 	}
-	return &Account{Email: a.Email, Name: a.Name.Display}, nil
+	return &Account{ID: a.ID, Email: a.Email, Name: a.Name.Display}, nil
 }
 
 // Space is the account's storage (users/get_space_usage). In a team the

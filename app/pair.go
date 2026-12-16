@@ -36,6 +36,8 @@ type PairBundle struct {
 	Refresh string  `json:"r,omitempty"`
 	Access  string  `json:"a,omitempty"`
 	Expiry  float64 `json:"e,omitempty"` // unix ms
+	// Account (acc) is read for nothing: an email does not name a
+	// Dropbox account (ACCT-1); the token itself is asked whose it is.
 	Account *struct {
 		Email string `json:"email"`
 	} `json:"acc,omitempty"`
@@ -102,8 +104,9 @@ func (b PairBundle) check() error {
 	return nil
 }
 
-// pairAccount is the account the bundle names, as Status().Account
-// would show it ("" when the bundle does not say).
+// pairAccount is the WebDAV account the bundle names, as
+// Status().Account would show it ("" for Dropbox: a Dropbox account is
+// known only by asking Dropbox, see sameDropbox).
 func (b PairBundle) pairAccount() (string, error) {
 	if b.Provider == "webdav" {
 		conf, err := webdav.NormConf(b.Conf.URL, b.Conf.User, b.Conf.Dir)
@@ -112,10 +115,63 @@ func (b PairBundle) pairAccount() (string, error) {
 		}
 		return conf.Account(), nil
 	}
-	if b.Account != nil {
-		return strings.TrimSpace(b.Account.Email), nil
-	}
 	return "", nil
+}
+
+// dropboxTokens is the bundle's Dropbox sign-in (an access token for
+// at most 4 hours).
+func (b PairBundle) dropboxTokens() dropbox.Tokens {
+	t := dropbox.Tokens{Refresh: b.Refresh}
+	if b.Access != "" && b.Expiry > 0 {
+		exp := time.UnixMilli(int64(b.Expiry))
+		if max := time.Now().Add(4 * time.Hour); exp.After(max) {
+			exp = max
+		}
+		t.Access, t.Expiry = b.Access, exp
+	}
+	return t
+}
+
+// whoIs asks Dropbox whose a token is. Tests replace it.
+var whoIs = func(c *dropbox.Client) (*dropbox.Account, error) { return c.CurrentAccount() }
+
+// bundleAccount asks Dropbox whose the bundle's sign-in is, with a plain
+// client (nothing saved). A refused token is the bundle's fault.
+func bundleAccount(b PairBundle) (*dropbox.Account, error) {
+	a, err := whoIs(dropbox.New(b.dropboxTokens()))
+	if err != nil {
+		if errors.Is(err, dropbox.ErrNotConnected) || strings.Contains(err.Error(), "invalid_grant") {
+			return nil, ErrPairBad
+		}
+		return nil, err
+	}
+	return a, nil
+}
+
+// sameDropbox: the bundle's sign-in is the Dropbox account this Drive
+// is signed in to, by account_id (ACCT-1). Two accounts can share an
+// email, so the email is never compared.
+func (s *Service) sameDropbox(b PairBundle) (bool, error) {
+	theirs, err := bundleAccount(b)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	ours, c := s.acctID, s.client
+	s.mu.Unlock()
+	if ours == "" && c != nil {
+		a, err := whoIs(c)
+		if err != nil {
+			return false, err
+		}
+		ours = a.ID
+		s.mu.Lock()
+		if s.client == c {
+			s.account, s.acctID = a.Email, a.ID
+		}
+		s.mu.Unlock()
+	}
+	return ours != "" && theirs.ID == ours, nil
 }
 
 // Pair signs in and unlocks with orOS's bundle, and with standard adds
@@ -139,6 +195,15 @@ func (s *Service) Pair(b PairBundle, standard bool) (PairResult, error) {
 		// Signed in already: the same cloud stays as it is.
 		if prov != b.Provider || (want != "" && have != "" && !strings.EqualFold(want, have)) {
 			return res, ErrPairOther
+		}
+		if prov == "dropbox" {
+			same, err := s.sameDropbox(b)
+			if err != nil {
+				return res, err
+			}
+			if !same {
+				return res, ErrPairOther
+			}
 		}
 	} else {
 		if err := s.pairSignIn(b); err != nil {
@@ -175,17 +240,9 @@ func (s *Service) Pair(b PairBundle, standard bool) (PairResult, error) {
 func (s *Service) pairSignIn(b PairBundle) error {
 	switch b.Provider {
 	case "dropbox":
-		t := dropbox.Tokens{Refresh: b.Refresh}
-		if b.Access != "" && b.Expiry > 0 {
-			exp := time.UnixMilli(int64(b.Expiry))
-			if max := time.Now().Add(4 * time.Hour); exp.After(max) {
-				exp = max
-			}
-			t.Access, t.Expiry = b.Access, exp
-		}
 		// A plain client for the check: nothing is saved until it passes.
-		c := dropbox.New(t)
-		if _, err := c.CurrentAccount(); err != nil {
+		c := dropbox.New(b.dropboxTokens())
+		if _, err := whoIs(c); err != nil {
 			// A refused token is the bundle's fault; anything else
 			// (offline) is said as it is.
 			if errors.Is(err, dropbox.ErrNotConnected) || strings.Contains(err.Error(), "invalid_grant") {

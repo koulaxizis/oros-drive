@@ -83,7 +83,10 @@ type Service struct {
 	settings *config.Settings
 	client   *dropbox.Client
 	dav      *webdav.Client // instead of client: a WebDAV / Nextcloud folder
-	account  string
+	account  string         // shown on the settings page
+	// acctID is the Dropbox account_id of the sign-in ("" for
+	// WebDAV or while unknown): the only Dropbox identity (ACCT-1).
+	acctID   string
 	vkey     *secret.VaultKey
 	engine   *mirror.Engine
 	last     *mirror.Result
@@ -333,17 +336,21 @@ func (s *Service) signedIn(c *dropbox.Client, t dropbox.Tokens) error {
 	if err := secret.SaveTokens(t); err != nil {
 		return err
 	}
-	a, err := c.CurrentAccount()
+	a, err := whoIs(c)
 	_ = secret.DeleteWebDAV()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ownSignIn()
 	s.client, s.dav = s.newClient(t), nil
+	s.acctID = ""
 	if err == nil {
-		s.account = a.Email
+		s.account, s.acctID = a.Email, a.ID
 	}
-	// A key from another Dropbox account is not this vault's key.
-	if s.vkey != nil && s.vkey.Account != "" && a != nil && s.vkey.Account != a.Email {
+	// A key is kept only when it came from this very Dropbox account,
+	// by account_id: one email can name several accounts (ACCT-1). A key
+	// saved without an id, or a sign-in whose id is unknown, asks for
+	// the passphrase again.
+	if s.vkey != nil && (s.vkey.AccountID == "" || s.vkey.AccountID != s.acctID) {
 		s.vkey = nil
 		_ = secret.DeleteVaultKey()
 	}
@@ -427,7 +434,7 @@ func (s *Service) davSignedIn(c *webdav.Client) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ownSignIn()
-	s.dav, s.client, s.account = c, nil, c.Conf.Account()
+	s.dav, s.client, s.account, s.acctID = c, nil, c.Conf.Account(), ""
 	// A key from another cloud is not this vault's key.
 	if s.vkey != nil && s.vkey.Account != s.account {
 		s.vkey = nil
@@ -453,7 +460,7 @@ func (s *Service) Logout() error {
 	s.mu.Lock()
 	c, d := s.client, s.dav
 	shared := s.settings.SharedSignIn
-	s.client, s.dav, s.account, s.vkey, s.engine, s.needsKey = nil, nil, "", nil, nil, ""
+	s.client, s.dav, s.account, s.acctID, s.vkey, s.engine, s.needsKey = nil, nil, "", "", nil, nil, ""
 	s.ownSignIn()
 	s.mu.Unlock()
 	if c != nil && !shared {
@@ -477,10 +484,16 @@ var ErrNoVault = errors.New("there is no orOS vault in this cloud yet")
 func (s *Service) Unlock(pass string, create bool) error {
 	s.mu.Lock()
 	st := s.store()
-	account := s.account
+	account, acctID, c := s.account, s.acctID, s.client
 	s.mu.Unlock()
 	if st == nil {
 		return dropbox.ErrNotConnected
+	}
+	if c != nil && acctID == "" {
+		// The key is saved with the account it belongs to (ACCT-1).
+		if a, err := whoIs(c); err == nil {
+			account, acctID = a.Email, a.ID
+		}
 	}
 	if pass == "" {
 		return errors.New("empty passphrase")
@@ -505,7 +518,7 @@ func (s *Service) Unlock(pass string, create bool) error {
 	} else if k, err = vault.OpenKeyFile(doc, pp); err != nil {
 		return err
 	}
-	vk := &secret.VaultKey{Key: k.Raw(), KeyFile: vault.SHA256Hex(doc), Account: account}
+	vk := &secret.VaultKey{Key: k.Raw(), KeyFile: vault.SHA256Hex(doc), Account: account, AccountID: acctID}
 	if err := secret.SaveVaultKey(vk); err != nil {
 		return err
 	}
@@ -1087,7 +1100,9 @@ func (s *Service) RefreshAccount() {
 	}
 	if a, err := c.CurrentAccount(); err == nil {
 		s.mu.Lock()
-		s.account = a.Email
+		if s.client == c {
+			s.account, s.acctID = a.Email, a.ID
+		}
 		s.mu.Unlock()
 		s.notify()
 	}
