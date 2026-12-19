@@ -208,6 +208,8 @@ var T = {
 };
 
 var state = null, lang = "en", pickPath = "", editingPrefs = false, davBusy = false;
+// pickDone: who gets the folder the picker chose (null = the add form).
+var pickDone = null;
 
 function $(id) { return document.getElementById(id); }
 function t(key, vars) {
@@ -305,6 +307,7 @@ function render() {
   renderDisk();
   renderHeld();
   renderUpdate();
+  if (window.renderBackups) window.renderBackups();
   $("about").textContent = t("about", { v: s.version, w: s.secretsIn === "keychain" ? t("whereKeychain") : t("whereFile") });
 }
 
@@ -666,9 +669,12 @@ document.addEventListener("DOMContentLoaded", function () {
   };
   $("form-unlock").onsubmit = function (ev) { ev.preventDefault(); unlock(false); };
   $("btn-create").onclick = function () { unlock(true); };
-  $("btn-browse").onclick = function () { showPicker($("add-path").value); };
+  $("btn-browse").onclick = function () { pickDone = null; showPicker($("add-path").value); };
   $("picker").addEventListener("close", function () {
-    if ($("picker").returnValue === "ok" && pickPath) $("add-path").value = pickPath;
+    if ($("picker").returnValue === "ok" && pickPath) {
+      if (pickDone) pickDone(pickPath); else $("add-path").value = pickPath;
+    }
+    pickDone = null;
   });
   // FIT-1: a folder bigger than the cloud's free space waits for "Add anyway"
   function addFolder(force) {

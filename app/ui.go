@@ -414,6 +414,41 @@ func (u *UI) Handler() http.Handler {
 		}
 		return map[string]int64{"removed": int64(n), "bytes": b}, nil
 	})
+	// BACKUP-1: dated copies on a plugged disk (backup.go).
+	api("/api/backups/save", "POST", func(r *http.Request) (any, error) {
+		var in BackupInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			return nil, err
+		}
+		return u.S.SaveBackup(in)
+	})
+	backupOp := func(path string, f func(id, snap, folder, p string) (any, error)) {
+		api(path, "POST", func(r *http.Request) (any, error) {
+			var in struct{ ID, Snap, Folder, Path string }
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				return nil, err
+			}
+			return f(in.ID, in.Snap, in.Folder, in.Path)
+		})
+	}
+	backupOp("/api/backups/remove", func(id, _, _, _ string) (any, error) { return nil, u.S.RemoveBackup(id) })
+	backupOp("/api/backups/run", func(id, _, _, _ string) (any, error) { return nil, u.S.RunBackup(id) })
+	backupOp("/api/backups/stop", func(id, _, _, _ string) (any, error) { return nil, u.S.StopBackup(id) })
+	backupOp("/api/backups/open", func(id, snap, _, _ string) (any, error) { return nil, u.S.OpenBackup(id, snap) })
+	backupOp("/api/backups/restore", func(id, snap, folder, p string) (any, error) {
+		to, err := u.S.RestoreBackup(id, snap, folder, p)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"to": to}, nil
+	})
+	api("/api/backups/list", "GET", func(r *http.Request) (any, error) {
+		return u.S.BackupSnapshots(r.URL.Query().Get("id"))
+	})
+	api("/api/backups/files", "GET", func(r *http.Request) (any, error) {
+		q := r.URL.Query()
+		return u.S.BackupFiles(q.Get("id"), q.Get("snap"), q.Get("q"))
+	})
 	api("/api/browse", "GET", func(r *http.Request) (any, error) { return browse(r.URL.Query().Get("path")) })
 	api("/api/quit", "POST", func(r *http.Request) (any, error) {
 		if u.Quit != nil {
