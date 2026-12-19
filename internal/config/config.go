@@ -60,6 +60,24 @@ type Settings struct {
 	// app/pair.go) and orOS uses it too, so signing out here only forgets
 	// it and never revokes it. A sign-in of this app's own clears it.
 	SharedSignIn bool `json:"sharedSignIn,omitempty"`
+	// Backups: dated copies of folders on a plugged disk (BACKUP-1,
+	// package backup, app/backup.go).
+	Backups []Backup `json:"backups,omitempty"`
+}
+
+// Backup is one "Back up to a disk" setting.
+type Backup struct {
+	ID      string   `json:"id"`
+	Dest    string   `json:"dest"`           // the folder chosen on the disk
+	DiskID  string   `json:"diskID"`         // the disk's mark (backup.Prepare)
+	Folders []string `json:"folders"`        // folders of this computer
+	Keep    int      `json:"keep,omitempty"` // 0 = backup.DefaultKeep
+	// When: "daily" (default) or "plugged" (each time the disk comes).
+	When    string `json:"when,omitempty"`
+	Last    int64  `json:"last,omitempty"`    // unix ms of the last complete copy
+	LastTry int64  `json:"lastTry,omitempty"` // unix ms of the last start
+	Err     string `json:"err,omitempty"`     // why the last run did not finish
+	Snap    string `json:"snap,omitempty"`    // the last complete copy's folder
 }
 
 func settingsFile() (string, error) {

@@ -62,6 +62,8 @@ type Status struct {
 	// Standard: this computer's usual folders not mirrored yet, which
 	// one click adds (STD-1); filled by the settings page's status.
 	Standard []string `json:"standard,omitempty"`
+	// Backups: each backup setting's disk and run (BACKUP-1), by id.
+	Backups map[string]BackupState `json:"backups"`
 }
 
 // FolderInfo is a folder's last known state.
@@ -108,7 +110,8 @@ type Service struct {
 	mnt      mountState
 	pinsRun  pinRun // offline folders of the Linux folder (offline.go)
 	update   *UpdateInfo
-	signal   string // SOS-1: "", "closed" or "reset" (Status.Signal)
+	signal   string    // SOS-1: "", "closed" or "reset" (Status.Signal)
+	bk       backupRun // BACKUP-1 (backup.go)
 
 	kick      chan struct{}
 	changed   chan struct{} // settings changed: rebuild the watcher
@@ -246,6 +249,8 @@ func (s *Service) Status() Status {
 		s.offlineOf(&st.Mount, s.disk)
 	}
 	st.Settings.Folders = append([]mirror.Pair{}, s.settings.Folders...)
+	st.Settings.Backups = append([]config.Backup{}, s.settings.Backups...)
+	st.Backups = s.backupStatesLocked()
 	for id, f := range s.folders {
 		st.Folders[id] = FolderInfo{f}
 	}
@@ -1031,7 +1036,11 @@ func (s *Service) Run(ctx context.Context) {
 	defer full.Stop()
 	purge := time.NewTicker(24 * time.Hour)
 	defer purge.Stop()
+	backups := time.NewTicker(backupLook)
+	defer backups.Stop()
+	defer s.stopBackups()
 	s.purgeTrash()
+	s.backupTick(time.Now())
 	s.syncMount()
 	defer s.unmount()
 
@@ -1080,6 +1089,8 @@ func (s *Service) Run(ctx context.Context) {
 			run()
 		case <-purge.C:
 			s.purgeTrash()
+		case now := <-backups.C:
+			s.backupTick(now)
 		}
 	}
 }

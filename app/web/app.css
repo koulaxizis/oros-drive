@@ -44,7 +44,7 @@ label.check input { width: auto; }
 .prefs { border-top: 0; margin-top: 0; padding-top: 0; margin-bottom: 12px; }
 .folders { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .folder { border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
-.folder .name { font-weight: 600; }
+.folder .name { font-weight: 600; overflow-wrap: anywhere; }
 .folder .path { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .folder .state { font-size: 13px; margin: 6px 0; }
 .folder .state.ok { color: var(--ok); } .folder .state.warn { color: var(--warn); } .folder .state.bad { color: var(--bad); }
@@ -61,6 +61,12 @@ dialog::backdrop { background: rgb(0 0 0 / .4); }
 .pick-list { list-style: none; margin: 0 0 12px; padding: 0; max-height: 50vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
 .pick-list button { display: block; width: 100%; text-align: left; font: inherit; background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--text); padding: 8px 10px; cursor: pointer; overflow-wrap: anywhere; }
 .pick-list button:hover { background: var(--bg); }
+.bk-folders { border: 1px solid var(--line); border-radius: 8px; margin: 8px 0; padding: 4px 10px 10px; }
+.bk-folders legend { padding: 0 4px; }
+.bk-folders label.check span { overflow-wrap: anywhere; }
+.bk-file { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.bk-file span { overflow-wrap: anywhere; min-width: 0; }
+input[type=search] { margin: 8px 0 4px; }
 @media (max-width: 480px) {
   .actions { width: 100%; } .actions .btn { flex: 1; }
   .row:not(.wrap) { flex-wrap: wrap; }
