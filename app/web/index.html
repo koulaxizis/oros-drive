@@ -7,6 +7,7 @@
 <link rel="icon" href="icon.png">
 <link rel="stylesheet" href="app.css">
 <script src="app.js" defer></script>
+<script src="backup.js" defer></script>
 </head>
 <body>
 <header class="top">
@@ -114,6 +115,32 @@
       <p id="d-off-msg" class="note"></p>
     </div>
     <div id="disk-held"></div>
+  </section>
+
+  <section id="sec-backup" class="card">
+    <h2 data-t="bkTitle"></h2>
+    <p class="note" data-t="bkText"></p>
+    <ul id="bk-list" class="folders"></ul>
+    <button type="button" id="btn-bk-new" class="btn" data-t="bkNew"></button>
+    <form id="form-bk" class="add" hidden>
+      <label><span data-t="bkDest"></span>
+        <span class="row"><input id="bk-dest" required><button type="button" id="btn-bk-dest" class="btn" data-t="browse"></button></span></label>
+      <p class="note" data-t="bkDestNote"></p>
+      <fieldset class="bk-folders">
+        <legend data-t="bkFolders"></legend>
+        <div id="bk-folder-list"></div>
+        <button type="button" id="btn-bk-folder" class="btn small" data-t="bkAddFolder"></button>
+      </fieldset>
+      <label><span data-t="bkWhen"></span>
+        <select id="bk-when"><option value="daily" data-t="bkDaily"></option><option value="plugged" data-t="bkPlugged"></option></select></label>
+      <label><span data-t="bkKeep"></span><input id="bk-keep" type="number" min="1" max="100" value="7"></label>
+      <div class="row wrap">
+        <button class="btn primary" data-t="save"></button>
+        <button type="button" id="btn-bk-cancel" class="btn" data-t="cancel"></button>
+      </div>
+      <p id="bk-form-msg" class="note"></p>
+    </form>
+    <p id="bk-msg" class="note" role="status"></p>
   </section>
 
   <section id="sec-space" class="card" hidden>
