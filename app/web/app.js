@@ -6,6 +6,9 @@ var T = {
   en: {
     syncNow: "Sync now", pause: "Pause", resume: "Resume",
     stOk: "Up to date", stChecking: "Checking files…", stUploading: "Uploading {d} of {n} ({bd} of {b})", stPaused: "Paused", stAttention: "Needs attention", stSetup: "Not set up",
+    stReopen: "Open this page again",
+    reopen: "orOS Drive was restarted, so this page lost its access. Open the settings again from the orOS Drive icon in the tray (or the orOS Drive menu of the orOS icon).",
+    badAnswer: "orOS Drive gave an answer this page cannot read ({code}). Reload the page and try again.",
     loginTitle: "Sign in to Dropbox",
     loginText: "Use the Dropbox account orOS syncs with. orOS Drive puts your folders into the encrypted orOS Vault there; Dropbox cannot read them.",
     loginBtn: "Sign in with Dropbox", loginWait: "Finish the sign-in in the browser tab that opened.",
@@ -107,6 +110,9 @@ var T = {
   el: {
     syncNow: "Συγχρονισμός τώρα", pause: "Παύση", resume: "Συνέχεια",
     stOk: "Ενημερωμένο", stChecking: "Ελέγχει τα αρχεία…", stUploading: "Ανεβαίνουν {d} από {n} ({bd} από {b})", stPaused: "Σε παύση", stAttention: "Θέλει προσοχή", stSetup: "Δεν έχει ρυθμιστεί",
+    stReopen: "Άνοιξε ξανά τη σελίδα",
+    reopen: "Το orOS Drive ξεκίνησε ξανά, οπότε αυτή η σελίδα έχασε την πρόσβαση. Άνοιξε ξανά τις ρυθμίσεις από το εικονίδιο του orOS Drive στη γραμμή εργασιών (ή από το μενού orOS Drive στο εικονίδιο του orOS).",
+    badAnswer: "Το orOS Drive έδωσε απάντηση που η σελίδα δεν μπορεί να διαβάσει ({code}). Φόρτωσε ξανά τη σελίδα και δοκίμασε πάλι.",
     loginTitle: "Σύνδεση στο Dropbox",
     loginText: "Χρησιμοποίησε τον λογαριασμό Dropbox με τον οποίο συγχρονίζει το orOS. Το orOS Drive βάζει τους φακέλους σου στο κρυπτογραφημένο Vault του orOS εκεί· το Dropbox δεν μπορεί να τους διαβάσει.",
     loginBtn: "Σύνδεση με Dropbox", loginWait: "Ολοκλήρωσε τη σύνδεση στην καρτέλα του browser που άνοιξε.",
@@ -237,7 +243,13 @@ function api(path, body) {
     method: "POST", headers: { "Content-Type": "application/json", "X-OD": "1" }, body: JSON.stringify(body)
   };
   return fetch("/api/" + path, opts).then(function (r) {
-    return r.json().then(function (j) {
+    // A 403 is the app refusing this page's cookie: the app was started
+    // again (a new token, e.g. after an update or a restart by orOS) while
+    // the page stayed open. Its plain-text answers are not JSON.
+    if (r.status === 403) { var f = new Error(t("reopen")); f.reopen = true; throw f; }
+    return r.text().then(function (body) {
+      var j;
+      try { j = JSON.parse(body); } catch (_) { throw new Error(t("badAnswer", { code: r.status })); }
       if (!r.ok) { var e = new Error(j.error || r.statusText); e.data = j; throw e; }
       return j;
     });
@@ -598,7 +610,12 @@ function renderEvents() {
 
 function refresh() {
   return api("status").then(function (s) { state = s; render(); })
-    .catch(function () { $("pill").textContent = "…"; });
+    .catch(function (e) {
+      var pill = $("pill");
+      if (e && e.reopen) {
+        pill.textContent = t("stReopen"); pill.className = "pill warn"; pill.title = t("reopen");
+      } else pill.textContent = "…";
+    });
 }
 
 function msg(id, text, bad) { var e = $(id); e.textContent = text || ""; e.className = "note" + (bad ? " bad" : ""); }
