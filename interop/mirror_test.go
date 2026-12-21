@@ -1,6 +1,7 @@
 package interop
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,4 +164,44 @@ func keys(m map[string][]byte) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// DQ-1: the real orOS asks for a file first (vault/want.json); the
+// mirror sends it ahead of the rest and writes what is left into the
+// manifest, which the real orOS reads as this computer's queue.
+func TestOrOSAsksFirstAndSeesTheQueue(t *testing.T) {
+	m := setupMirror(t)
+	if src, _ := os.ReadFile(filepath.Join(m.src, "vault.js")); !strings.Contains(string(src), "wantFirst") {
+		t.Skip("this orOS has no DQ-1 yet (koulaxizis/oros PR #1603)")
+	}
+	for _, n := range []string{"a.txt", "b.txt", "c.txt", "wanted.txt"} {
+		m.writeLocal(n, strings.Repeat("x", len(n)*10))
+	}
+	wanted := m.pair.Remote + "/wanted.txt"
+	m.js("sync", m.state, pass, "--want="+wanted)
+	if w := m.eng.Vault.Wants(time.Now()); !w[wanted] {
+		t.Fatalf("Drive does not read orOS's ask: %v", w)
+	}
+	now := time.Now()
+	m.eng.Now = func() time.Time { now = now.Add(time.Minute); return now }
+	m.eng.Opt.BatchFiles, m.eng.Opt.UploadFor = 1, 2*time.Minute
+	if r := m.pass(); !r.Busy {
+		t.Fatalf("pass %+v", r)
+	}
+	out := filepath.Join(t.TempDir(), "queue.json")
+	m.js("sync", m.state, pass, "--fetch-drive", "--queue-out="+out)
+	if _, ok := m.diskDrive()["wanted.txt"]; !ok {
+		t.Fatal("the file orOS asked for was not sent first")
+	}
+	raw, _ := os.ReadFile(out)
+	var q []struct {
+		Device string `json:"device"`
+		Files  int    `json:"files"`
+		Next   []struct {
+			Path string `json:"path"`
+		} `json:"next"`
+	}
+	if err := json.Unmarshal(raw, &q); err != nil || len(q) != 1 || q[0].Device != "PC" || q[0].Files == 0 || len(q[0].Next) != q[0].Files {
+		t.Fatalf("orOS reads the queue as %s (%v)", raw, err)
+	}
 }

@@ -245,6 +245,11 @@ async function main() {
     if (flags.includes("--fetch-drive") && typeof ctx.orosVault.remoteOnly === "function") {
       for (const e of ctx.orosVault.remoteOnly()) await ctx.orosVault.fetch(e.path);
     }
+    // DQ-1: ask for a file first; write out the computers' queues.
+    for (const f of flags) {
+      if (f.startsWith("--want=")) await ctx.orosVault.wantFirst([f.slice("--want=".length)]);
+      if (f.startsWith("--queue-out=")) fs.writeFileSync(f.slice("--queue-out=".length), JSON.stringify(await ctx.orosVault.driveQueue()));
+    }
     await dumpDisk();
     dumpStore();
     const keep = {};
