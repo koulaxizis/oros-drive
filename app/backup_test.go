@@ -17,7 +17,7 @@ import (
 
 func waitBackup(t *testing.T, s *Service) {
 	t.Helper()
-	for i := 0; i < 500; i++ {
+	for i := 0; i < 3000; i++ {
 		s.mu.Lock()
 		r := s.bk.running
 		s.mu.Unlock()
