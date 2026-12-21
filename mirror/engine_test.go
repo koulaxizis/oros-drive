@@ -1,6 +1,7 @@
 package mirror
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -961,5 +962,128 @@ func TestSmallFilesFirstAndLongQueuesYield(t *testing.T) {
 	}
 	if r.Busy || len(e.cloud()) != 12 {
 		t.Fatalf("queue not drained: %+v, %d in the cloud", r, len(e.cloud()))
+	}
+}
+
+// DQ-1: orOS asks for a file of this computer first (vault/want.json,
+// written by orOS only) and sees what the computer still has to send
+// (the manifest's "queue", written only with the commits a pass makes
+// anyway). An ask moves the file to the front and lets it skip the
+// CHURN-1 wait; an old ask counts for nothing; other computers'
+// entries stay as read.
+func TestOrOSAsksAFileFirstAndSeesTheQueue(t *testing.T) {
+	e := newEnv(t)
+	a := e.device("a")
+	now := time.Now()
+	a.Now = func() time.Time { now = now.Add(time.Minute); return now }
+	a.Opt.BatchFiles = 2
+	a.Opt.UploadFor = 3 * time.Minute
+	docs := a.folder("docs", R)
+	for i := 0; i < 10; i++ {
+		write(t, docs, fmt.Sprintf("queue/%02d.bin", i), strings.Repeat("x", 1000+i))
+	}
+	write(t, docs, "book.pdf", strings.Repeat("y", 5000))
+	write(t, docs, "old.pdf", strings.Repeat("z", 6000))
+	want := func(ages map[string]time.Duration) {
+		t.Helper()
+		w := map[string]int64{}
+		for p, age := range ages {
+			w[p] = now.Add(-age).UnixMilli()
+		}
+		b, _ := json.Marshal(map[string]any{"ver": 1, "want": w})
+		if _, err := e.store.Put(vault.WantKey, keys.Seal(b), vault.Overwrite); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want(map[string]time.Duration{R + "/book.pdf": time.Minute, R + "/old.pdf": 2 * time.Hour})
+	// Another computer's queue, as its own Drive wrote it.
+	r0, err := e.browser().FetchManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r0.SetQueue("Laptop", vault.Queue{T: 1, N: 3, B: 30})
+	if err := e.browser().Commit(r0); err != nil {
+		t.Fatal(err)
+	}
+
+	var first *Progress
+	a.Progress = func(p Progress) {
+		if first == nil {
+			first = &p
+		}
+	}
+	r := a.sync()
+	if !r.Busy {
+		t.Fatalf("first pass %+v", r)
+	}
+	if first == nil || len(first.Next) == 0 || first.Next[0].Path != "book.pdf" || !first.Next[0].Wanted || first.Next[1].Path != "queue/00.bin" {
+		t.Fatalf("first progress %+v", first)
+	}
+	if _, ok := e.cloud()[R+"/book.pdf"]; !ok {
+		t.Fatal("the file orOS asked for waited behind the queue")
+	}
+	if _, ok := e.cloud()[R+"/old.pdf"]; ok {
+		t.Fatal("an ask two hours old moved a file up")
+	}
+	m, err := e.browser().FetchManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, ok := m.QueueOf("PC")
+	if !ok || q.N == 0 || q.T == 0 || q.N != len(q.Next) || q.Next[0].S > q.Next[len(q.Next)-1].S {
+		t.Fatalf("queue %+v %v", q, ok)
+	}
+	var left int64
+	for _, x := range q.Next {
+		if _, up := e.cloud()[x.P]; up {
+			t.Fatalf("%s is up and still listed", x.P)
+		}
+		left += x.S
+	}
+	if q.B != left || q.Next[len(q.Next)-1].P != R+"/old.pdf" {
+		t.Fatalf("queue %+v", q)
+	}
+	if l, ok := m.QueueOf("Laptop"); !ok || l.N != 3 {
+		t.Fatalf("the other computer's queue %+v", l)
+	}
+	for i := 0; i < 10 && r.Busy; i++ {
+		r = a.sync()
+	}
+	m, _ = e.browser().FetchManifest()
+	if q, ok := m.QueueOf("PC"); r.Busy || !ok || q.N != 0 || q.B != 0 || q.Next == nil || len(q.Next) != 0 {
+		t.Fatalf("drained %+v: %+v", r, q)
+	}
+
+	// CHURN-1 holds a small file sent a moment ago; an ask lets it go.
+	a.Opt.ChurnEvery = time.Hour
+	write(t, docs, "queue/00.bin", "changed")
+	if r := a.sync(); r.Uploaded != 0 || r.Later == 0 {
+		t.Fatalf("churn %+v", r)
+	}
+	want(map[string]time.Duration{R + "/queue/00.bin": 0})
+	if r := a.sync(); r.Uploaded != 1 || e.cloud()[R+"/queue/00.bin"] != "changed" {
+		t.Fatalf("asked %+v", r)
+	}
+}
+
+func TestWantsAreReadWithCare(t *testing.T) {
+	now := time.Now()
+	ms := func(d time.Duration) int64 { return now.Add(-d).UnixMilli() }
+	plain, _ := json.Marshal(map[string]any{"ver": 1, "want": map[string]any{
+		R + "/a.txt": ms(0), R + "/b.txt": ms(2 * time.Hour), R + "/c.txt": ms(-time.Hour),
+		"/etc/passwd": ms(0), R + "/../x": ms(0), R + "/d.txt": "soon",
+	}})
+	got := vault.ParseWants(plain, now)
+	if len(got) != 1 || !got[R+"/a.txt"] {
+		t.Fatalf("wants %v", got)
+	}
+	if vault.ParseWants([]byte(`{"ver":2,"want":{}}`), now) != nil || vault.ParseWants([]byte(`nope`), now) != nil {
+		t.Fatal("an unknown list counted")
+	}
+	if d := vault.DeviceOf(R + "/x.txt"); d != "PC" {
+		t.Fatalf("device %q", d)
+	}
+	if d := vault.DeviceOf("/internal/Docs/x"); d != "" {
+		t.Fatalf("device %q", d)
 	}
 }

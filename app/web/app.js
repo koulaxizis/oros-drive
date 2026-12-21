@@ -65,6 +65,7 @@ var T = {
     heldLost: "{n} files are missing from this folder but are still in orOS. So many at once wait for you: nothing is deleted in orOS until you say so.",
     heldGoneOk: "Delete them here too", heldLostOk: "Delete them in orOS too",
     heldMore: "…and {n} more.", heldList: "Show the files",
+    nextList: "Next to go up", nextWanted: "asked for in orOS",
     heldAsk: "Delete these {n} files? This cannot be undone from this page.",
     spaceTitle: "Space in {cloud}",
     spaceText: "Files are stored encrypted. Deleted and replaced files leave content behind that no file uses; after 30 days it can be removed.",
@@ -169,6 +170,7 @@ var T = {
     heldLost: "{n} αρχεία λείπουν από αυτόν τον φάκελο αλλά υπάρχουν ακόμη στο orOS. Τόσα μαζί περιμένουν εσένα: τίποτα δεν σβήνεται στο orOS αν δεν το πεις.",
     heldGoneOk: "Σβήσ' τα και εδώ", heldLostOk: "Σβήσ' τα και στο orOS",
     heldMore: "…και άλλα {n}.", heldList: "Δείξε τα αρχεία",
+    nextList: "Ανεβαίνουν μετά", nextWanted: "ζητήθηκε από το orOS",
     heldAsk: "Να σβηστούν αυτά τα {n} αρχεία; Δεν αναιρείται από αυτή τη σελίδα.",
     spaceTitle: "Χώρος στο {cloud}",
     spaceText: "Τα αρχεία αποθηκεύονται κρυπτογραφημένα. Όσα σβήστηκαν ή αντικαταστάθηκαν αφήνουν περιεχόμενο που δεν χρησιμοποιεί κανένα αρχείο· μετά από 30 ημέρες μπορεί να αφαιρεθεί.",
@@ -549,6 +551,11 @@ function renderFolders() {
       st.className = "state " + cls;
       li.appendChild(st);
     }
+    // DQ-1: the files of this folder still waiting, in the order they go.
+    var next = sending && state.progress.next ? state.progress.next.filter(function (x) { return x.folder === p.id; }) : [];
+    if (next.length) li.appendChild(list(p.id + ":next", t("nextList"), next, function (x) {
+      return x.path + " · " + size(x.size) + (x.wanted ? " · " + t("nextWanted") : "");
+    }));
     if (f.state !== "held") delete heldErr[p.id];
     if (f.state === "held" && !p.paused) {
       var h = el("div", "held"), held = f.held || [], here = 0, oros = 0;

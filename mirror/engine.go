@@ -202,8 +202,9 @@ type Engine struct {
 	// Sleep waits before a re-run after a conflict; nil = time.Sleep.
 	Sleep func(time.Duration)
 
-	mu   sync.Mutex
-	upAt map[string]time.Time // vault path → when this engine last sent it up (CHURN-1)
+	mu    sync.Mutex
+	upAt  map[string]time.Time // vault path → when this engine last sent it up (CHURN-1)
+	wants map[string]bool      // DQ-1: orOS's asks read at the start of this pass
 }
 
 // Progress is how far a pass's uploads are. Before the first call of a
@@ -216,6 +217,17 @@ type Progress struct {
 	// Folders: the same per mirrored folder (Pair.ID), only folders with
 	// uploads in this pass. Each call gets its own copy.
 	Folders map[string]FolderProgress `json:"folders,omitempty"`
+	// Next (DQ-1): the files still waiting, in the order they go (at
+	// most vault.QueueNext).
+	Next []QueueItem `json:"next,omitempty"`
+}
+
+// QueueItem is one file still waiting to go up.
+type QueueItem struct {
+	Folder string `json:"folder"` // Pair.ID
+	Path   string `json:"path"`   // inside the folder
+	Size   int64  `json:"size"`
+	Wanted bool   `json:"wanted,omitempty"` // orOS asked for it first
 }
 
 // FolderProgress is one folder's share of a pass's uploads.
@@ -307,6 +319,7 @@ func (e *Engine) pass(remote *vault.Remote, pairs []Pair, approve map[string]str
 	res := &Result{Folders: map[string]*FolderStatus{}}
 	states := map[string]*State{}
 	var todo []*work
+	e.wants = e.Vault.Wants(e.now()) // DQ-1
 
 	for i := range pairs {
 		p := &pairs[i]
@@ -544,7 +557,7 @@ func (e *Engine) planFolder(p *Pair, f Folder, st *State, remote *vault.Remote, 
 				fs.LocalOnly = append(fs.LocalOnly, s.rel)
 				continue
 			}
-			if wait := e.churnWait(p.Remote+"/"+s.rel, s.ent.H != "" && s.lf.Size <= opt.ChurnMax, opt); wait > 0 {
+			if wait := e.churnWait(p.Remote+"/"+s.rel, !e.wants[p.Remote+"/"+s.rel] && s.ent.H != "" && s.lf.Size <= opt.ChurnMax, opt); wait > 0 {
 				if res.Later == 0 || wait < res.Later {
 					res.Later = wait
 				}
@@ -689,13 +702,20 @@ func (e *Engine) commit(remote *vault.Remote, todo []*work, opt Options, res *Re
 		if todo[i].delete != todo[j].delete {
 			return todo[i].delete
 		}
+		// DQ-1: what orOS asked for goes first, still smallest first.
+		if wi, wj := e.wanted(todo[i]), e.wanted(todo[j]); wi != wj {
+			return wi
+		}
 		return todo[i].size < todo[j].size
 	})
 	start := e.now()
+	all := append([]*work{}, todo...)
 	var pr Progress
 	per := map[string]FolderProgress{}
+	var ups []*work // the uploads in the order they go; handled ones are a prefix
 	for _, w := range todo {
 		if !w.delete {
+			ups = append(ups, w)
 			pr.Files++
 			pr.Bytes += w.size
 			f := per[w.pair.ID]
@@ -718,6 +738,9 @@ func (e *Engine) commit(remote *vault.Remote, todo []*work, opt Options, res *Re
 			out.Folders = make(map[string]FolderProgress, len(per))
 			for id, f := range per {
 				out.Folders[id] = f
+			}
+			for _, x := range ups[min(pr.FilesDone, len(ups)):min(pr.FilesDone+vault.QueueNext, len(ups))] {
+				out.Next = append(out.Next, QueueItem{Folder: x.pair.ID, Path: x.rel, Size: x.size, Wanted: e.wanted(x)})
 			}
 			e.Progress(out)
 		}
@@ -783,6 +806,7 @@ func (e *Engine) commit(remote *vault.Remote, todo []*work, opt Options, res *Re
 		if len(done) == 0 {
 			continue
 		}
+		e.noteQueue(remote, ups[min(pr.FilesDone, len(ups)):], all)
 		if err := e.Vault.Commit(remote); err != nil {
 			return err
 		}
@@ -818,6 +842,48 @@ func (e *Engine) commit(remote *vault.Remote, todo []*work, opt Options, res *Re
 		}
 	}
 	return nil
+}
+
+// wanted: orOS asked for this upload first (DQ-1).
+func (e *Engine) wanted(w *work) bool {
+	return !w.delete && e.wants[w.pair.Remote+"/"+w.rel]
+}
+
+// noteQueue writes into the manifest about to be committed what each
+// computer of this pass still has to send (DQ-1): the uploads not yet
+// handled, smallest first as they go. It rides in the commit the pass
+// makes anyway, so it never costs a manifest write of its own.
+func (e *Engine) noteQueue(remote *vault.Remote, left []*work, all []*work) {
+	devs := map[string]*vault.Queue{}
+	add := func(w *work) *vault.Queue {
+		d := vault.DeviceOf(w.pair.Remote)
+		if d == "" {
+			return nil
+		}
+		q := devs[d]
+		if q == nil {
+			q = &vault.Queue{T: e.now().UnixMilli()}
+			devs[d] = q
+		}
+		return q
+	}
+	for _, w := range all {
+		add(w) // a computer whose queue is now empty says so too
+	}
+	for _, w := range left {
+		q := add(w)
+		if q == nil {
+			continue
+		}
+		q.N++
+		q.B += w.size
+		if len(q.Next) < vault.QueueNext {
+			q.Next = append(q.Next, vault.QueueItem{P: w.pair.Remote + "/" + w.rel, S: w.size})
+		}
+	}
+	for d, q := range devs {
+		remote.SetQueue(d, *q)
+	}
 }
 
 // settled reads the file again between two looks at it: the content
