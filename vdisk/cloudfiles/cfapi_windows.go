@@ -1001,6 +1001,9 @@ func onFetch(info *cfCallbackInfo, p *fetchParams) uintptr {
 	}
 	key, transfer, request, size := info.ConnectionKey, info.TransferKey, info.RequestKey, info.FileSize
 	off, length := p.RequiredFileOffset, p.RequiredLength
+	if Debug != nil {
+		Debug("fetch " + id)
+	}
 	go s.fill(id, key, transfer, request, size, off, length)
 	return 0
 }
