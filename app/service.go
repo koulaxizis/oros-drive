@@ -1036,7 +1036,7 @@ func (s *Service) Run(ctx context.Context) {
 	defer poll.Stop()
 	full := time.NewTicker(10 * time.Minute)
 	defer full.Stop()
-	purge := time.NewTicker(24 * time.Hour)
+	purge := time.NewTicker(time.Hour) // TRASH-2: the size limit too
 	defer purge.Stop()
 	backups := time.NewTicker(backupLook)
 	defer backups.Stop()
@@ -1101,6 +1101,34 @@ func (s *Service) purgeTrash() {
 	if d, err := config.TrashDir(); err == nil {
 		_ = (&mirror.DirTrash{Root: d}).Purge()
 	}
+}
+
+// TrashInfo is what the settings page shows of the trash.
+type TrashInfo struct {
+	Bytes int64 `json:"bytes"`
+	Files int64 `json:"files"`
+	Limit int64 `json:"limit"`
+}
+
+// Trash says how much the trash holds and its size limit (TRASH-2).
+func (s *Service) Trash() (TrashInfo, error) {
+	d, err := config.TrashDir()
+	if err != nil {
+		return TrashInfo{}, err
+	}
+	t := &mirror.DirTrash{Root: d}
+	b, n, err := t.Size()
+	return TrashInfo{Bytes: b, Files: n, Limit: t.Limit()}, err
+}
+
+// EmptyTrash removes everything the trash holds (the person's yes on
+// the settings page); the files were deleted in orOS already.
+func (s *Service) EmptyTrash() error {
+	d, err := config.TrashDir()
+	if err != nil {
+		return err
+	}
+	return (&mirror.DirTrash{Root: d}).Empty()
 }
 
 // RefreshAccount fills in the account name (best effort, at start).
