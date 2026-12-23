@@ -327,6 +327,8 @@ func TestExplorerFolderHideKeepsTheTrashEmpty(t *testing.T) {
 		"Docs/a.txt": "alpha", "Docs/gone.txt": "deleted in orOS",
 		"Drive/pc/got.txt": "downloaded here", "Drive/pc/online.txt": "online only",
 		"Drive/pc/sub/deep.txt": "deep, online only", "Drive/pc/sub/got2.txt": "downloaded too",
+		// Bigger than an MFT record and than one download block.
+		"Drive/pc/big.bin": strings.Repeat("orOS Drive ", 300_000), "Drive/pc/big-online.bin": strings.Repeat("online ", 400_000),
 	})
 	d := &vdisk.Disk{Vault: vault.New(en.store, nil).WithKeys(keys), CacheDir: filepath.Join(en.root, "cache"), TTL: time.Nanosecond}
 	dir := filepath.Join(en.root, "orOS")
@@ -390,7 +392,7 @@ func TestExplorerFolderHideKeepsTheTrashEmpty(t *testing.T) {
 		return out
 	}
 	pass()
-	for _, rel := range []string{"Drive/pc/got.txt", "Drive/pc/sub/got2.txt"} {
+	for _, rel := range []string{"Drive/pc/got.txt", "Drive/pc/sub/got2.txt", "Drive/pc/big.bin"} {
 		if _, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel))); err != nil {
 			t.Fatal(err)
 		}
