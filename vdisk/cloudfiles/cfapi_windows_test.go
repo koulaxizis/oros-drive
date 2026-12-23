@@ -398,6 +398,20 @@ func TestExplorerFolderHideKeepsTheTrashEmpty(t *testing.T) {
 	if dehydrated(t, filepath.Join(dir, "Drive", "pc", "got.txt")) || !dehydrated(t, filepath.Join(dir, "Drive", "pc", "online.txt")) {
 		t.Fatal("setup: one downloaded, one online only")
 	}
+	// "Always keep on this device" in the own Drive folder (set before
+	// KEEP-OWN, or inherited from the orOS folder): Windows downloads a
+	// pinned file again as soon as its content is dropped.
+	for _, rel := range []string{"Drive/pc/sub/got2.txt", "Drive/pc/sub/deep.txt"} {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		a, err := windows.GetFileAttributes(utf16(long(p)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := windows.SetFileAttributes(utf16(long(p)), a|attrPinned); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(500 * time.Millisecond) // Windows may start downloading a pinned file
 	fetches()
 
 	// Deleted in orOS, never downloaded: gone here, nothing fetched,
