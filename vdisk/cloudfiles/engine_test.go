@@ -31,6 +31,7 @@ type fake struct {
 	gone    bool // the folder itself is missing
 	busy    map[string]bool
 	trashed []string
+	dropped []string // Drop: removed here only, never trashed
 	fetches int
 }
 
@@ -241,6 +242,24 @@ func (f *fake) Remove(rel string, dir bool) error {
 	if x.data != nil {
 		f.trashed = append(f.trashed, rel)
 	}
+	delete(f.files, rel)
+	return nil
+}
+
+func (f *fake) Drop(rel string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	x, ok := f.files[rel]
+	if !ok {
+		return nil
+	}
+	if !x.ph || !x.inSync {
+		return ErrChanged
+	}
+	if f.busy[rel] {
+		return ErrBusy
+	}
+	f.dropped = append(f.dropped, rel)
 	delete(f.files, rel)
 	return nil
 }
@@ -972,8 +991,8 @@ func TestOwnFoldersAreNotShown(t *testing.T) {
 	if got := en.f.names(); got != "Drive/ Drive/pc/ Drive/pc/Documents/ Drive/pc/Documents/new.txt Drive/phone/ Drive/phone/y.txt Notes/ Notes/n.txt" {
 		t.Fatal(got)
 	}
-	if rep.Hidden != 3 || len(en.f.trashed) != 0 {
-		t.Fatal("hidden", rep.Hidden, "trashed", en.f.trashed)
+	if rep.Hidden != 3 || len(en.f.trashed) != 0 || len(en.f.dropped) != 2 {
+		t.Fatal("hidden", rep.Hidden, "trashed", en.f.trashed, "dropped", en.f.dropped)
 	}
 	if !strings.Contains(strings.Join(rep.Skipped, " "), "Drive/pc/Documents/new.txt") {
 		t.Fatal("the file made here is not listed", rep.Skipped)

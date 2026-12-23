@@ -76,14 +76,15 @@ const (
 	registerNoPopulateRoot = 2
 	registerMarkInSyncRoot = 4
 
-	createMarkInSync     = 2
-	createNoPopulate     = 1
-	convertMarkInSync    = 1
-	updateMarkInSync     = 2
-	updateDehydrate      = 4
-	updateVerifyInSync   = 1
-	placeholderInfoBasic = 0
-	syncRootInfoProvider = 2
+	createMarkInSync        = 2
+	createNoPopulate        = 1
+	convertMarkInSync       = 1
+	updateMarkInSync        = 2
+	updateDehydrate         = 4
+	updateVerifyInSync      = 1
+	placeholderInfoBasic    = 0
+	placeholderInfoStandard = 1
+	syncRootInfoProvider    = 2
 
 	statePlaceholder = 0x1
 	stateInSync      = 0x8
@@ -580,8 +581,7 @@ func (w *winLocal) Remove(rel string, dir bool) error {
 	if st == stateInvalid || st&stateInSync == 0 {
 		return ErrChanged
 	}
-	dehydrated := st&statePartial != 0 || attrs&(windows.FILE_ATTRIBUTE_OFFLINE|windows.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0
-	if !dehydrated && w.trash != nil {
+	if w.trash != nil && wholeHere(h, attrs, st) {
 		// Downloaded content goes to the trash first.
 		tmp, err := os.CreateTemp("", "orosdrive-trash-*")
 		if err != nil {
@@ -601,6 +601,55 @@ func (w *winLocal) Remove(rel string, dir bool) error {
 	defer w.quiet.Delete(rel)
 	del := byte(1)
 	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &del, 1)
+}
+
+// Drop deletes an in-sync file here only (HIDE-OWN): no trash, and
+// the content is never read, so nothing is downloaded for it.
+func (w *winLocal) Drop(rel string) error {
+	abs := w.abs(rel)
+	h, err := open(abs, windows.FILE_READ_ATTRIBUTES|windows.DELETE, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	_, st, err := handleState(h)
+	if err != nil {
+		return err
+	}
+	if st == stateInvalid || st&stateInSync == 0 {
+		return ErrChanged
+	}
+	w.quiet.Store(rel, true)
+	defer w.quiet.Delete(rel)
+	del := byte(1)
+	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &del, 1)
+}
+
+// wholeHere: all of a placeholder's content is on this disk, so a read
+// copies it without downloading anything. The attributes alone are
+// not enough: a file whose content is partly here, or that Windows
+// does not mark offline, would be downloaded by the read (TRASH-1).
+func wholeHere(h windows.Handle, attrs, st uint32) bool {
+	if st&statePartial != 0 || attrs&(windows.FILE_ATTRIBUTE_OFFLINE|windows.FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0 {
+		return false
+	}
+	// Unsure counts as here: a file deleted in orOS may have no other
+	// copy, so only a placeholder known to lack content skips the trash.
+	var fi windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &fi); err != nil {
+		return true
+	}
+	size := int64(fi.FileSizeHigh)<<32 | int64(fi.FileSizeLow)
+	// CF_PLACEHOLDER_STANDARD_INFO starts with OnDiskDataSize.
+	buf := make([]byte, 64+4096)
+	var n uint32
+	if err := hrErr(callProc(procInfo, uintptr(h), placeholderInfoStandard, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&n)))); err != nil {
+		return true
+	}
+	return *(*int64)(unsafe.Pointer(&buf[0])) >= size
 }
 
 // ---------- registration ----------

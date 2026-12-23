@@ -85,6 +85,11 @@ type Local interface {
 	// Remove deletes an in-sync file (to the trash when its content
 	// was downloaded) or an empty folder; ErrChanged when it changed.
 	Remove(rel string, dir bool) error
+	// Drop deletes an in-sync file here only (HIDE-OWN): its content
+	// is in orOS and on this computer, so nothing goes to the trash and
+	// nothing is read (a read of a placeholder whose content is not
+	// here downloads it); ErrChanged when it is not in sync.
+	Drop(rel string) error
 	// Hydrate downloads an in-sync placeholder's content (KEEP-1).
 	Hydrate(rel string) error
 	// Dehydrate drops the downloaded content of an in-sync placeholder
@@ -352,8 +357,9 @@ func under(dirs []string, rel string) bool {
 // hidePass takes the hidden folders out of this pass (HIDE-OWN): orOS's
 // files there are not shown, and what is here is never uploaded nor
 // deleted in orOS. Only this computer's own shortcuts leave: an in-sync
-// placeholder (its downloaded content is dropped first, it is in orOS)
-// and then the emptied placeholder folders. A file made or changed
+// placeholder (removed with its downloaded content, never to the trash:
+// it is in orOS and in the mirrored folders) and then the emptied
+// placeholder folders. A file made or changed
 // here stays as it is, listed under Skipped. Nothing in orOS changes.
 func (e *Engine) hidePass(local map[string]Entry, remote map[string]vdisk.Info, rep *Report) {
 	e.mu.Lock()
@@ -383,15 +389,10 @@ func (e *Engine) hidePass(local map[string]Entry, remote map[string]vdisk.Info, 
 			rep.Skipped = append(rep.Skipped, rel)
 			continue
 		}
-		if !l.Online {
-			if err := e.Local.Dehydrate(rel); err != nil {
-				if errors.Is(err, ErrChanged) {
-					rep.Skipped = append(rep.Skipped, rel)
-				}
-				continue // open in a program: next pass
-			}
-		}
-		switch err := e.Local.Remove(rel, false); {
+		// Drop, never Remove: Remove keeps downloaded content in the
+		// trash, which here filled a disk with a second copy of the
+		// whole own Drive folder (2026-12-12..19, 120 GB).
+		switch err := e.Local.Drop(rel); {
 		case err == nil:
 			rep.Hidden++
 		case errors.Is(err, ErrChanged):
