@@ -1,0 +1,160 @@
+name: Release smoke test
+
+# Once a week (and on request) the files people actually download are
+# tried again: the latest published release, not a fresh build. The
+# runner images change under us (Windows updates, Inno Setup, Scoop),
+# so a release that passed on its day can stop installing later.
+#   - checksums of every file against SHA256SUMS.txt
+#   - Windows: the previous setup, then the latest over it (an upgrade)
+#     and test-setup.ps1 (install, upgrade over the running app,
+#     uninstall, managed by orOS); the zip through smoke.sh; Scoop from
+#     this repo's bucket
+#   - Linux: the tarball through smoke.sh, the .deb installed
+#   - winget: the latest version is listed in winget-pkgs within 14 days
+# The test scripts come from the release's own tag, so they match it.
+on:
+  schedule:
+    - cron: "17 4 * * 5" # Fridays 04:17 UTC, before the PC batch
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/installed-smoke.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-smoke
+  cancel-in-progress: false
+
+jobs:
+  latest:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.r.outputs.tag }}
+      version: ${{ steps.r.outputs.version }}
+      previous: ${{ steps.r.outputs.previous }}
+      published: ${{ steps.r.outputs.published }}
+    steps:
+      - id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          published=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .published_at)
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" \
+            --jq "[.[] | select(.draft == false and .prerelease == false and .tag_name != \"$tag\")][0].tag_name // \"\"")
+          echo "$tag (published $published), previous: ${previous:-none}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: latest
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.latest.outputs.tag }}
+      VERSION: ${{ needs.latest.outputs.version }}
+      PREVIOUS: ${{ needs.latest.outputs.previous }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.latest.outputs.tag }}
+      - name: Download and check the release files
+        shell: bash
+        run: |
+          mkdir -p rel && cd rel
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern SHA256SUMS.txt --pattern 'orOS-Drive-Setup-*.exe' --pattern '*-windows-amd64.zip'
+          grep -E 'Setup|windows-amd64' SHA256SUMS.txt | sha256sum -c -
+      - name: Previous setup first (people upgrade, they do not start fresh)
+        if: env.PREVIOUS != ''
+        shell: pwsh
+        run: |
+          gh release download $env:PREVIOUS --repo $env:GITHUB_REPOSITORY --pattern 'orOS-Drive-Setup-*.exe' --dir prev
+          $s = (Get-ChildItem prev/orOS-Drive-Setup-*.exe).FullName
+          $p = Start-Process $s -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=autostart' -Wait -PassThru
+          if ($p.ExitCode) { throw "previous setup exit code $($p.ExitCode)" }
+          & "$env:LOCALAPPDATA\Programs\orOS Drive\orosdrive.exe" version
+      - name: Latest setup (install over it, upgrade over the running app, uninstall, managed)
+        shell: pwsh
+        run: packaging/windows/test-setup.ps1 (Get-ChildItem rel/orOS-Drive-Setup-*.exe).FullName
+      - name: The zip, run from its folder
+        shell: bash
+        run: |
+          mkdir zip && cd zip && unzip -q ../rel/orosdrive-$VERSION-windows-amd64.zip
+          v=$(./orosdrive.exe version); echo "$v"
+          case "$v" in *"$VERSION"*) ;; *) echo "::error::zip says '$v', release is $VERSION"; exit 1 ;; esac
+          cd .. && packaging/smoke.sh zip/orosdrive.exe
+      - name: Scoop from this repo's bucket
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
+          if (-not (Get-Command scoop -ErrorAction SilentlyContinue)) {
+            Invoke-RestMethod https://get.scoop.sh -OutFile install-scoop.ps1
+            .\install-scoop.ps1 -RunAsAdmin
+            $env:PATH = "$env:USERPROFILE\scoop\shims;$env:PATH"
+          }
+          scoop bucket add oros-drive "https://github.com/$env:GITHUB_REPOSITORY"
+          scoop install oros-drive/oros-drive
+          if ($LASTEXITCODE) { throw 'scoop install failed' }
+          $v = orosdrive version
+          Write-Host "scoop: $v"
+          if ("$v" -notmatch [regex]::Escape($env:VERSION)) { throw "Scoop installs '$v', the release is $env:VERSION" }
+          scoop uninstall oros-drive
+
+  linux:
+    needs: latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.latest.outputs.tag }}
+      VERSION: ${{ needs.latest.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.latest.outputs.tag }}
+      - name: Download and check every release file
+        run: |
+          mkdir -p rel && cd rel
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY"
+          sha256sum -c SHA256SUMS.txt
+          # Every file the release has is in the list, and nothing else.
+          diff <(ls | grep -v '^SHA256SUMS.txt$' | sort) <(sed 's|.* \./||' SHA256SUMS.txt | sort)
+      - name: The tarball
+        run: |
+          mkdir tgz && tar -C tgz -xzf rel/orosdrive-$VERSION-linux-amd64.tar.gz
+          b=tgz/orosdrive-$VERSION/orosdrive
+          "$b" version | tee /dev/stderr | grep -qF "$VERSION"
+          packaging/smoke.sh "$b"
+      - name: The .deb
+        run: |
+          sudo apt-get install -y -qq ./rel/oros-drive_${VERSION}_amd64.deb
+          /usr/bin/orosdrive version | grep -qF "$VERSION"
+          test -f /usr/share/applications/oros-drive.desktop
+          sudo apt-get remove -y -qq oros-drive
+          test ! -e /usr/bin/orosdrive
+
+  winget:
+    needs: latest
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.latest.outputs.version }}
+      PUBLISHED: ${{ needs.latest.outputs.published }}
+    steps:
+      - name: The latest version is in winget-pkgs
+        run: |
+          if gh api "repos/microsoft/winget-pkgs/contents/manifests/k/koulaxizis/orOSDrive/$VERSION" --silent 2>/dev/null; then
+            echo "winget has $VERSION"; exit 0
+          fi
+          age=$(( ( $(date +%s) - $(date -d "$PUBLISHED" +%s) ) / 86400 ))
+          if [ "$age" -ge 14 ]; then
+            echo "::error::winget still lacks $VERSION after $age days: check the winget job of the release and WINGET_TOKEN"
+            exit 1
+          fi
+          echo "::warning::winget does not list $VERSION yet ($age days after the release; a review there takes a few days)"
