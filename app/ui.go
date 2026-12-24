@@ -407,6 +407,8 @@ func (u *UI) Handler() http.Handler {
 		return nil, errors.New("unknown")
 	})
 	api("/api/usage", "GET", func(r *http.Request) (any, error) { return u.S.Usage() })
+	api("/api/trash", "GET", func(r *http.Request) (any, error) { return u.S.Trash() })
+	api("/api/trash/empty", "POST", func(r *http.Request) (any, error) { return nil, u.S.EmptyTrash() })
 	api("/api/cleanup", "POST", func(r *http.Request) (any, error) {
 		n, b, err := u.S.CleanUp()
 		if err != nil {

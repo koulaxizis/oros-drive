@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -311,5 +312,146 @@ func TestExplorerFolderKeep(t *testing.T) {
 	}
 	if _, ok := r.Files["/internal/Drive/pc/x.txt"]; !ok {
 		t.Fatal("deleted in orOS")
+	}
+}
+
+// HIDE-OWN with a trash, against the real driver (orOS Drive's Trash
+// filled with 120 GB on 2026-12-12..19): the own Drive folder leaves
+// this folder without one byte going to the trash and without one
+// download, whether a file there was downloaded or online only. Its
+// files are in orOS and on this PC already. A file deleted in orOS
+// that was never downloaded is not fetched for the trash either.
+func TestExplorerFolderHideKeepsTheTrashEmpty(t *testing.T) {
+	en := newEnv(t)
+	en.browser(map[string]string{
+		"Docs/a.txt": "alpha", "Docs/gone.txt": "deleted in orOS",
+		"Drive/pc/got.txt": "downloaded here", "Drive/pc/online.txt": "online only",
+		"Drive/pc/sub/deep.txt": "deep, online only", "Drive/pc/sub/got2.txt": "downloaded too",
+		// Bigger than an MFT record and than one download block.
+		"Drive/pc/big.bin": strings.Repeat("orOS Drive ", 300_000), "Drive/pc/big-online.bin": strings.Repeat("online ", 400_000),
+	})
+	d := &vdisk.Disk{Vault: vault.New(en.store, nil).WithKeys(keys), CacheDir: filepath.Join(en.root, "cache"), TTL: time.Nanosecond}
+	dir := filepath.Join(en.root, "orOS")
+	trash := filepath.Join(en.root, "trash")
+	var mu sync.Mutex
+	var fetched []string
+	Debug = func(msg string) {
+		if id, ok := strings.CutPrefix(msg, "fetch "); ok {
+			mu.Lock()
+			fetched = append(fetched, id)
+			mu.Unlock()
+		}
+	}
+	defer func() { Debug = nil }()
+	fetches := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := len(fetched)
+		fetched = nil
+		return n
+	}
+	srv, err := Mount(d, dir, Options{
+		StatePath: filepath.Join(en.root, "cf.json"),
+		TrashDir:  trash,
+		Interval:  time.Hour,
+		Settle:    time.Millisecond,
+		KeepSkip:  []string{"Drive/pc"},
+		Logf:      func(k, rel, detail string) { t.Logf("%s %s %s", k, rel, detail) },
+	})
+	if err != nil {
+		t.Skipf("no Cloud Files here: %v", err)
+	}
+	defer func() {
+		srv.Unmount()
+		Unregister(dir, "")
+	}()
+	pass := func() Report {
+		t.Helper()
+		time.Sleep(20 * time.Millisecond)
+		if err := d.Refresh(true); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := srv.Sync()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Errors) > 0 {
+			t.Fatal(rep.Errors)
+		}
+		return rep
+	}
+	inTrash := func() []string {
+		t.Helper()
+		var out []string
+		filepath.WalkDir(trash, func(p string, de os.DirEntry, err error) error {
+			if err == nil && !de.IsDir() {
+				out = append(out, p)
+			}
+			return nil
+		})
+		return out
+	}
+	pass()
+	for _, rel := range []string{"Drive/pc/got.txt", "Drive/pc/sub/got2.txt", "Drive/pc/big.bin"} {
+		if _, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if dehydrated(t, filepath.Join(dir, "Drive", "pc", "got.txt")) || !dehydrated(t, filepath.Join(dir, "Drive", "pc", "online.txt")) {
+		t.Fatal("setup: one downloaded, one online only")
+	}
+	// "Always keep on this device" in the own Drive folder (set before
+	// KEEP-OWN, or inherited from the orOS folder): Windows downloads a
+	// pinned file again as soon as its content is dropped.
+	for _, rel := range []string{"Drive/pc/sub/got2.txt", "Drive/pc/sub/deep.txt"} {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		a, err := windows.GetFileAttributes(utf16(long(p)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := windows.SetFileAttributes(utf16(long(p)), a|attrPinned); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(500 * time.Millisecond) // Windows may start downloading a pinned file
+	fetches()
+
+	// Deleted in orOS, never downloaded: gone here, nothing fetched,
+	// nothing in the trash (orOS had the only copy and let it go).
+	en.browser(nil, "Docs/gone.txt")
+	pass()
+	if _, err := os.Lstat(filepath.Join(dir, "Docs", "gone.txt")); !os.IsNotExist(err) {
+		t.Fatal("still here", err)
+	}
+	if n := fetches(); n != 0 {
+		t.Errorf("a file deleted in orOS was downloaded %d times to be trashed", n)
+	}
+	if got := inTrash(); len(got) != 0 {
+		t.Errorf("never downloaded, yet in the trash: %v", got)
+	}
+
+	// HIDE-OWN.
+	srv.e.SetHide("Drive/pc")
+	rep := pass()
+	if _, err := os.Lstat(filepath.Join(dir, "Drive", "pc")); !os.IsNotExist(err) {
+		t.Fatalf("the own Drive folder is still shown: %v %+v", err, rep)
+	}
+	if n := fetches(); n != 0 {
+		t.Errorf("hiding downloaded %d files", n)
+	}
+	if got := inTrash(); len(got) != 0 {
+		t.Errorf("hiding filled the trash: %v", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "Docs", "a.txt")); err != nil {
+		t.Fatal("another folder left too:", err)
+	}
+	r, err := vault.New(en.store, nil).WithKeys(keys).FetchManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"got.txt", "online.txt", "sub/deep.txt", "sub/got2.txt"} {
+		if _, ok := r.Files["/internal/Drive/pc/"+p]; !ok {
+			t.Fatal("deleted in orOS:", p)
+		}
 	}
 }

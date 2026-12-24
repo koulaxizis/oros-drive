@@ -88,7 +88,9 @@ var T = {
     managedNote: "orOS starts orOS Drive with the computer and shows it in the orOS icon in the tray (orOS Drive menu), so there is one icon. To change that, uninstall orOS and keep orOS Drive.",
     trayNote: "Without the icon, orOS Drive keeps syncing; open orOS Drive again from the Start menu (or the applications menu) to reach these settings. Turned back on, the icon comes back at the next start.",
     updateText: "orOS Drive {v} is available. Install it over this one: your folders and settings stay.", updateBtn: "Download page",
-    openOros: "Open orOS", openTrash: "Open the trash", lock: "Forget the vault key", logout: "Sign out", quit: "Quit orOS Drive",
+    openOros: "Open orOS", openTrash: "Open the trash", emptyTrash: "Empty the trash",
+    trashSize: "The trash holds {s} in {n} files (files deleted in orOS; at most {l}, the oldest go first, each day for 30 days).",
+    trashAsk: "Delete the {n} files in the trash for good ({s})? They were deleted in orOS already. This cannot be undone.", lock: "Forget the vault key", logout: "Sign out", quit: "Quit orOS Drive",
     lockAsk: "Forget the vault key? The mirror stops until you type the passphrase again.",
     logoutAsk: "Sign out of {cloud}? The mirror stops. Files stay where they are.",
     quitAsk: "Quit orOS Drive? Folders are not mirrored while it is closed.",
@@ -193,7 +195,9 @@ var T = {
     managedNote: "Το orOS ξεκινά το orOS Drive με τον υπολογιστή και το δείχνει στο εικονίδιο του orOS στο tray (μενού orOS Drive), ώστε να υπάρχει ένα εικονίδιο. Για να αλλάξει αυτό, απεγκατέστησε το orOS και κράτησε το orOS Drive.",
     trayNote: "Χωρίς το εικονίδιο το orOS Drive συνεχίζει τον συγχρονισμό· άνοιξε ξανά το orOS Drive από το μενού Έναρξη (ή το μενού εφαρμογών) για αυτές τις ρυθμίσεις. Αν το ξανανάψεις, το εικονίδιο επιστρέφει στην επόμενη εκκίνηση.",
     updateText: "Υπάρχει νέα έκδοση, το orOS Drive {v}. Εγκατέστησέ τη πάνω από αυτή: οι φάκελοι και οι ρυθμίσεις μένουν.", updateBtn: "Σελίδα λήψης",
-    openOros: "Άνοιγμα orOS", openTrash: "Άνοιγμα κάδου", lock: "Ξέχνα το κλειδί του Vault", logout: "Αποσύνδεση", quit: "Έξοδος από το orOS Drive",
+    openOros: "Άνοιγμα orOS", openTrash: "Άνοιγμα κάδου", emptyTrash: "Άδειασμα κάδου",
+    trashSize: "Ο κάδος κρατά {s} σε {n} αρχεία (αρχεία που σβήστηκαν στο orOS· έως {l}, φεύγουν πρώτα τα παλαιότερα, το καθένα για 30 ημέρες).",
+    trashAsk: "Να σβηστούν οριστικά τα {n} αρχεία του κάδου ({s}); Έχουν ήδη σβηστεί στο orOS. Δεν αναιρείται.", lock: "Ξέχνα το κλειδί του Vault", logout: "Αποσύνδεση", quit: "Έξοδος από το orOS Drive",
     lockAsk: "Να ξεχαστεί το κλειδί του Vault; Το mirror σταματά μέχρι να γράψεις ξανά το συνθηματικό.",
     logoutAsk: "Αποσύνδεση από το {cloud}; Το mirror σταματά. Τα αρχεία μένουν όπου είναι.",
     quitAsk: "Έξοδος από το orOS Drive; Οι φάκελοι δεν συγχρονίζονται όσο είναι κλειστό.",
@@ -276,6 +280,7 @@ function applyLang() {
 function render() {
   var s = state;
   applyLang();
+  trashText();
   var attention = s.error || !s.signedIn || !s.unlocked ||
     Object.keys(s.folders).some(function (id) { var f = s.folders[id]; return f.state !== "ok" && f.state !== "paused"; });
   var pill = $("pill");
@@ -445,6 +450,22 @@ function size(n) {
 }
 
 var usage = null;
+var trash = null;
+
+// TRASH-2: what the trash holds, its limit, and "Empty the trash".
+function showTrash() {
+  return api("trash").then(function (r) {
+    trash = r;
+    trashText();
+  }).catch(function () { trash = null; $("btn-trash-empty").hidden = true; });
+}
+
+function trashText() {
+  var r = trash;
+  if (!r) return;
+  $("btn-trash-empty").hidden = !r.files;
+  msg("trash-msg", r.files ? t("trashSize", { s: size(r.bytes), n: r.files, l: size(r.limit) }) : "");
+}
 
 function showUsage() {
   msg("space-msg", t("spaceWait"));
@@ -775,6 +796,11 @@ document.addEventListener("DOMContentLoaded", function () {
   $("btn-disk-open").onclick = function () { api("open", { what: "disk" }); };
   $("btn-oros").onclick = function () { api("open", { what: "oros" }); };
   $("btn-trash").onclick = function () { api("open", { what: "trash" }); };
+  $("btn-trash-empty").onclick = function () {
+    if (!trash || !confirm(t("trashAsk", { n: trash.files, s: size(trash.bytes) }))) return;
+    api("trash/empty", {}).then(showTrash).catch(function (e) { msg("trash-msg", e.message, true); });
+  };
+  showTrash();
   $("btn-lock").onclick = function () { if (confirm(t("lockAsk"))) api("lock", {}).then(refresh); };
   $("btn-logout").onclick = function () { if (confirm(t("logoutAsk"))) api("logout", {}).then(refresh); };
   $("btn-quit").onclick = function () { if (confirm(t("quitAsk"))) api("quit", {}); };
