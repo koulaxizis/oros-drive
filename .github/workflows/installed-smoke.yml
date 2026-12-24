@@ -83,12 +83,14 @@ jobs:
         shell: pwsh
         run: packaging/windows/test-setup.ps1 (Get-ChildItem rel/orOS-Drive-Setup-*.exe).FullName
       - name: The zip, run from its folder
+        shell: pwsh
+        run: Expand-Archive "rel/orosdrive-$env:VERSION-windows-amd64.zip" -DestinationPath zip
+      - name: The zip's app through smoke.sh
         shell: bash
         run: |
-          mkdir zip && cd zip && unzip -q ../rel/orosdrive-$VERSION-windows-amd64.zip
-          v=$(./orosdrive.exe version); echo "$v"
+          v=$(zip/orosdrive.exe version); echo "$v"
           case "$v" in *"$VERSION"*) ;; *) echo "::error::zip says '$v', release is $VERSION"; exit 1 ;; esac
-          cd .. && packaging/smoke.sh zip/orosdrive.exe
+          packaging/smoke.sh zip/orosdrive.exe
       - name: Scoop from this repo's bucket
         shell: pwsh
         run: |
@@ -133,10 +135,10 @@ jobs:
           packaging/smoke.sh "$b"
       - name: The .deb
         run: |
-          sudo apt-get install -y -qq ./rel/oros-drive_${VERSION}_amd64.deb
+          sudo dpkg -i rel/oros-drive_${VERSION}_amd64.deb
           /usr/bin/orosdrive version | grep -qF "$VERSION"
           test -f /usr/share/applications/oros-drive.desktop
-          sudo apt-get remove -y -qq oros-drive
+          sudo dpkg -r oros-drive
           test ! -e /usr/bin/orosdrive
 
   winget:
