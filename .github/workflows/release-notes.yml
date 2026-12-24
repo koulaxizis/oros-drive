@@ -1,0 +1,40 @@
+name: Release notes
+
+# Puts the EN/EL "What's new" text of release-notes/v<version>.md at the
+# top of a release that is already out, keeping GitHub's list of merged
+# PRs below it (for a release published before its notes file landed).
+# Running it again replaces the text it put there before.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Released version, like 0.12.0"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: release-notes
+      - name: Write the notes into the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT: ${{ inputs.version }}
+        run: |
+          v="${INPUT#v}"
+          case "$v" in *[!0-9.]*|"") echo "not a version: $v"; exit 1 ;; esac
+          f="release-notes/v$v.md"
+          [ -f "$f" ] || { echo "no $f"; exit 1; }
+          gh release view "v$v" --repo "$GITHUB_REPOSITORY" --json body --jq .body > old.md
+          # Keep only GitHub's generated part (from "## What's Changed" on).
+          awk 'f||/^## What.s Changed/{f=1} f' old.md > generated.md
+          { cat "$f"; echo; cat generated.md; } > body.md
+          gh release edit "v$v" --repo "$GITHUB_REPOSITORY" --notes-file body.md
