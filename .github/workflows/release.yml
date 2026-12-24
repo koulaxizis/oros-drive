@@ -95,6 +95,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+          sparse-checkout: release-notes
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: files
@@ -117,8 +121,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.package.outputs.version }}
         run: |
+          # The EN/EL "What's new" text is release-notes/v<version>.md when
+          # it exists; GitHub's list of merged PRs follows it.
+          notes=()
+          if [ -f "src/release-notes/v$VERSION.md" ]; then notes=(--notes-file "$PWD/src/release-notes/v$VERSION.md"); fi
           cd out
-          gh release create "v$VERSION" ./* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "orOS Drive v$VERSION" --generate-notes
+          gh release create "v$VERSION" ./* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "orOS Drive v$VERSION" --generate-notes "${notes[@]}"
 
   channels:
     # Free install channels that point at the release: the Scoop bucket in
