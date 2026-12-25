@@ -25,11 +25,21 @@
 //     drive letter) is never written to.
 //   - Restore copies next to the original under a new name and never
 //     over anything (O_EXCL).
+//   - CHECK-1 (orOS Soffitta round 2, Chris 2026-12-25): before
+//     backup.json is written, every copy is read back from the disk and
+//     compared with what was written (size and SHA-256; a link: its
+//     size). A copy that does not match is listed (Result.Bad) and is
+//     never linked to, so the next run copies it again.
+//   - SKIP-CACHE (same round, off by default, Job.SkipCache): folders
+//     named like caches (CacheDir) are left out; they are rebuilt by
+//     the programs that made them.
 package backup
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -90,7 +100,16 @@ type Job struct {
 	Device  string // this computer's name (config.CleanName)
 	Sources []Source
 	Keep    int // complete snapshots kept; 0 = DefaultKeep
+	// SkipCache leaves out folders named like caches (CacheDir).
+	SkipCache bool
 }
+
+// cacheNames are folder names that hold what a program rebuilds.
+var cacheNames = map[string]bool{"cache": true, ".cache": true, "node_modules": true, "__pycache__": true, ".tmp": true}
+
+// CacheDir reports whether a folder name is a cache (SKIP-CACHE);
+// the case is ignored ("Cache" too).
+func CacheDir(name string) bool { return cacheNames[strings.ToLower(name)] }
 
 // Entry is one copied file in a manifest.
 type Entry struct {
@@ -109,6 +128,7 @@ type Manifest struct {
 	Files   []Entry   `json:"files"`
 	Bytes   int64     `json:"bytes"`
 	Skipped []string  `json:"skipped,omitempty"` // label/path that could not be read
+	Bad     []string  `json:"bad,omitempty"`     // label/path whose copy did not match (CHECK-1)
 }
 
 // Snapshot is a complete snapshot as the page lists it.
@@ -127,6 +147,10 @@ type Progress struct {
 	Bytes  int64  `json:"bytes"`  // bytes done (copied or linked)
 	Copied int64  `json:"copied"` // bytes actually written
 	Folder string `json:"folder"` // label being copied
+	// Checking: the copies are being read back (CHECK-1); Checked of
+	// them so far.
+	Checking bool `json:"checking,omitempty"`
+	Checked  int  `json:"checked,omitempty"`
 }
 
 // Result is a finished run.
@@ -138,6 +162,9 @@ type Result struct {
 	Copied   int64    `json:"copied"`
 	Skipped  []string `json:"skipped,omitempty"`
 	Removed  []string `json:"removed,omitempty"` // old snapshots beyond Keep
+	Checked  int      `json:"checked"`           // copies read back and found whole
+	Bad      []string `json:"bad,omitempty"`     // copies that did not match
+	Caches   int      `json:"caches,omitempty"`  // cache folders left out
 }
 
 // Options tune a run (tests).
@@ -149,6 +176,10 @@ type Options struct {
 // freeSpace and flush are per system (free_*.go, sync_*.go); tests
 // replace freeSpace.
 var freeSpace = diskFree
+
+// beforeCheck runs between the flush and the read-back (tests spoil a
+// copy there).
+var beforeCheck = func(snap string) {}
 
 func rootOf(dest string) string { return filepath.Join(dest, Root) }
 
@@ -413,6 +444,12 @@ func Run(ctx context.Context, j Job, o Options) (res *Result, err error) {
 	r := &Result{Snapshot: name}
 	man := &Manifest{V: 1, Device: j.Device, When: when.UTC(), Folders: j.Sources, Files: []Entry{}}
 	var written []string // copied files, flushed before the manifest
+	type check struct {
+		target string
+		idx    int    // in man.Files
+		sum    []byte // nil: a link, size only
+	}
+	var checks []check
 	noLink := false
 	var p Progress
 	tell := func() {
@@ -437,6 +474,10 @@ func Run(ctx context.Context, j Job, o Options) (res *Result, err error) {
 					return fs.SkipDir
 				}
 				return nil
+			}
+			if fp != base && d.IsDir() && j.SkipCache && CacheDir(d.Name()) {
+				r.Caches++
+				return fs.SkipDir
 			}
 			if fp != base && mirror.Ignored(d.Name()) {
 				if d.IsDir() {
@@ -464,6 +505,7 @@ func Run(ctx context.Context, j Job, o Options) (res *Result, err error) {
 					r.Linked++
 					r.Files++
 					r.Bytes += e.S
+					checks = append(checks, check{target: target, idx: len(man.Files)})
 					man.Files = append(man.Files, e)
 					p.Files, p.Bytes = r.Files, r.Bytes
 					if r.Files%200 == 0 {
@@ -479,7 +521,7 @@ func Run(ctx context.Context, j Job, o Options) (res *Result, err error) {
 			if err == nil && free-e.S < Reserve {
 				return ErrNoRoom
 			}
-			changed, err := copyFile(fp, target, info)
+			changed, sum, err := copyFile(fp, target, info)
 			if err != nil {
 				if errors.Is(err, errSource) {
 					r.Skipped = append(r.Skipped, src.Label+"/"+rel)
@@ -491,6 +533,7 @@ func Run(ctx context.Context, j Job, o Options) (res *Result, err error) {
 				e.M = 0 // never linked to: the copy may be torn
 			}
 			written = append(written, target)
+			checks = append(checks, check{target: target, idx: len(man.Files), sum: sum})
 			r.Files++
 			r.Bytes += e.S
 			r.Copied += e.S
@@ -512,6 +555,28 @@ func Run(ctx context.Context, j Job, o Options) (res *Result, err error) {
 	if err := flush(written); err != nil {
 		return nil, err
 	}
+	// CHECK-1: read every copy back before the snapshot counts.
+	beforeCheck(snap)
+	p.Checking = true
+	tell()
+	for _, c := range checks {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		e := &man.Files[c.idx]
+		if !copyMatches(c.target, e.S, c.sum) {
+			r.Bad = append(r.Bad, e.F+"/"+e.P)
+			e.M = 0 // never linked to: the next run copies it again
+		} else {
+			r.Checked++
+		}
+		p.Checked = r.Checked + len(r.Bad)
+		if p.Checked%200 == 0 {
+			tell()
+		}
+	}
+	p.Checking = false
+	man.Bad = r.Bad
 	man.Bytes = r.Bytes
 	man.Skipped = r.Skipped
 	b, err := json.Marshal(man)
@@ -556,33 +621,52 @@ func relSlash(base, p string) string {
 var errSource = errors.New("source")
 
 // copyFile copies src to a new file target with src's time. changed:
-// the file was rewritten while it was read.
-func copyFile(src, target string, info fs.FileInfo) (changed bool, err error) {
+// the file was rewritten while it was read; sum: the SHA-256 of what
+// was written.
+func copyFile(src, target string, info fs.FileInfo) (changed bool, sum []byte, err error) {
 	in, err := os.Open(src)
 	if err != nil {
-		return false, fmt.Errorf("%w: %v", errSource, err)
+		return false, nil, fmt.Errorf("%w: %v", errSource, err)
 	}
 	defer in.Close()
 	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(out, h), in); err != nil {
 		out.Close()
 		var pe *fs.PathError
 		if errors.As(err, &pe) && pe.Path == src {
 			os.Remove(target)
-			return false, fmt.Errorf("%w: %v", errSource, err)
+			return false, nil, fmt.Errorf("%w: %v", errSource, err)
 		}
-		return false, err
+		return false, nil, err
 	}
 	if err := closeFile(out); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	after, err := os.Stat(src)
 	changed = err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime())
 	os.Chtimes(target, info.ModTime(), info.ModTime())
-	return changed, nil
+	return changed, h.Sum(nil), nil
+}
+
+// copyMatches reads a copy back (CHECK-1): its size, and with sum its
+// SHA-256 too. The size counts the bytes read, not what Stat says.
+func copyMatches(target string, size int64, sum []byte) bool {
+	f, err := os.Open(target)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if sum == nil {
+		info, err := f.Stat()
+		return err == nil && info.Mode().IsRegular() && info.Size() == size
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	return err == nil && n == size && bytes.Equal(h.Sum(nil), sum)
 }
 
 func writeSynced(p string, b []byte) error {

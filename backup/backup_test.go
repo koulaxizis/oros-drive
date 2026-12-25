@@ -240,3 +240,66 @@ func TestLinksAndOddEntriesAreNotFollowed(t *testing.T) {
 		t.Fatalf("followed a link: %+v", r)
 	}
 }
+
+// CHECK-1: every copy is read back before backup.json; a spoiled copy
+// is listed and copied again next time, never linked to.
+func TestCopiesAreCheckedAndABadOneIsCopiedAgain(t *testing.T) {
+	f := newFixture(t)
+	r1 := f.run(t)
+	if r1.Checked != 2 || len(r1.Bad) != 0 {
+		t.Fatalf("first run checks: %+v", r1)
+	}
+	beforeCheck = func(snap string) {
+		os.WriteFile(filepath.Join(snap, "Docs", "a.txt"), []byte("alpha, torn"), 0o644)
+	}
+	r2 := f.run(t)
+	beforeCheck = func(string) {}
+	// a.txt was linked to the first copy, so the spoil reaches both;
+	// where links are refused it was copied anew. Either way it is bad.
+	if len(r2.Bad) != 1 || r2.Bad[0] != "Docs/a.txt" || r2.Checked != 1 {
+		t.Fatalf("second run checks: %+v", r2)
+	}
+	m, err := readManifest(filepath.Join(DeviceDir(f.dest, "PC"), r2.Snapshot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range m.Files {
+		if e.P == "a.txt" && e.M != 0 {
+			t.Fatal("a bad copy must not be linked to later")
+		}
+	}
+	if len(m.Bad) != 1 {
+		t.Fatalf("manifest bad: %v", m.Bad)
+	}
+	r3 := f.run(t)
+	if len(r3.Bad) != 0 || r3.Checked != 2 || r3.Copied < 5 {
+		t.Fatalf("third run copies it again: %+v", r3)
+	}
+	b, _ := os.ReadFile(filepath.Join(DeviceDir(f.dest, "PC"), r3.Snapshot, "Docs", "a.txt"))
+	if string(b) != "alpha" {
+		t.Fatalf("fresh copy: %q", b)
+	}
+}
+
+// SKIP-CACHE: off by default; on, cache-named folders stay out.
+func TestCacheFoldersStayOutOnlyWhenAsked(t *testing.T) {
+	f := newFixture(t)
+	old := time.Now().Add(-time.Hour)
+	write(t, filepath.Join(f.src, "web", "node_modules", "x", "i.js"), "js", old)
+	write(t, filepath.Join(f.src, ".cache", "c.bin"), "c", old)
+	write(t, filepath.Join(f.src, "Cache", "d.bin"), "d", old)
+	write(t, filepath.Join(f.src, "py", "__pycache__", "m.pyc"), "p", old)
+	write(t, filepath.Join(f.src, "cachet", "keep.txt"), "k", old)
+	r := f.run(t)
+	if r.Files != 7 || r.Caches != 0 {
+		t.Fatalf("default copies everything: %+v", r)
+	}
+	f.job.SkipCache = true
+	r = f.run(t)
+	if r.Files != 3 || r.Caches != 4 {
+		t.Fatalf("skip caches: %+v", r)
+	}
+	if !CacheDir("NODE_MODULES") || CacheDir("cachet") || CacheDir("tmp") {
+		t.Fatal("CacheDir")
+	}
+}

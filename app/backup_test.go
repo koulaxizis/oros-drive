@@ -34,6 +34,8 @@ func TestBackUpToADisk(t *testing.T) {
 	docs := filepath.Join(dir, "Docs")
 	os.MkdirAll(filepath.Join(docs, "sub"), 0o755)
 	os.WriteFile(filepath.Join(docs, "sub", "a.txt"), []byte("alpha"), 0o644)
+	os.MkdirAll(filepath.Join(docs, "node_modules"), 0o755)
+	os.WriteFile(filepath.Join(docs, "node_modules", "x.js"), []byte("x"), 0o644)
 	disk := filepath.Join(dir, "USB")
 	if _, err := s.SaveBackup(BackupInput{Dest: disk, Folders: []string{docs}}); err == nil {
 		t.Fatal("a backup to a missing disk was saved")
@@ -47,11 +49,11 @@ func TestBackUpToADisk(t *testing.T) {
 	if _, err := s.SaveBackup(BackupInput{Dest: disk, Folders: []string{filepath.Dir(cfg)}}); err == nil {
 		t.Fatal("orOS Drive's own settings (and secrets) would go to the disk")
 	}
-	b, err := s.SaveBackup(BackupInput{Dest: disk, Folders: []string{docs}, When: "plugged"})
+	b, err := s.SaveBackup(BackupInput{Dest: disk, Folders: []string{docs}, When: "plugged", SkipCache: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.Keep != backup.DefaultKeep || b.When != "plugged" || b.DiskID == "" {
+	if b.Keep != backup.DefaultKeep || b.When != "plugged" || b.DiskID == "" || !b.SkipCache {
 		t.Fatalf("saved %+v", b)
 	}
 	if _, err := s.SaveBackup(BackupInput{Dest: disk, Folders: []string{docs}}); err == nil || err.Error() != "backup-same-disk" {
@@ -62,7 +64,8 @@ func TestBackUpToADisk(t *testing.T) {
 	waitBackup(t, s)
 	st := s.Status()
 	got := st.Settings.Backups[0]
-	if got.Err != "" || got.Last == 0 || got.Snap == "" || !st.Backups[b.ID].Here || st.Backups[b.ID].Result.Files != 1 {
+	if got.Err != "" || got.Last == 0 || got.Snap == "" || !st.Backups[b.ID].Here || st.Backups[b.ID].Result.Files != 1 ||
+		st.Backups[b.ID].Result.Caches != 1 || st.Backups[b.ID].Result.Checked != 1 {
 		t.Fatalf("after the run: %+v %+v", got, st.Backups[b.ID])
 	}
 	// Just ran: not again at the next look.
