@@ -25,6 +25,10 @@ type scanResult struct {
 	fold   map[string]string // lower-cased path -> path, on case-folding systems
 	unread []string
 	busy   bool // a file was still changing: run again soon
+	// dirs: the folders found (DIR-M), the root left out; dirFold is
+	// fold for them.
+	dirs    map[string]bool
+	dirFold map[string]string
 }
 
 func hashFile(f Folder, rel string) (string, error) {
@@ -45,7 +49,7 @@ func hashFile(f Folder, rel string) (string, error) {
 // under them. A file whose size and time match the state keeps its
 // cached hash; any other file is read and hashed.
 func scan(f Folder, st *State, now time.Time, stableAfter time.Duration) (*scanResult, error) {
-	res := &scanResult{files: map[string]*localFile{}, fold: map[string]string{}}
+	res := &scanResult{files: map[string]*localFile{}, fold: map[string]string{}, dirs: map[string]bool{}, dirFold: map[string]string{}}
 	if _, err := f.List(""); err != nil {
 		return nil, err
 	}
@@ -74,6 +78,10 @@ func scan(f Folder, st *State, now time.Time, stableAfter time.Duration) (*scanR
 				continue
 			}
 			if e.Dir {
+				res.dirs[rel] = true
+				if caseFolds(goos) {
+					res.dirFold[strings.ToLower(rel)] = rel
+				}
 				walk(rel)
 				continue
 			}

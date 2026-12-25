@@ -27,6 +27,18 @@ const diskWriteBack = true
 func (s *Service) syncMount() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// MOUNT-ON (USB beta.20 laptop test, Chris 2026-12-25): the whole
+	// orOS disk is shown at ~/orOS by default, as the Explorer folder on
+	// Windows, once signed in and unlocked; a person who turned it off
+	// (MountSet) keeps it off. The folder must be empty, as always.
+	if s.settings.Mount == "" && !s.settings.MountSet && s.vkey != nil && s.store() != nil && s.signal == "" && diskWriteBack {
+		if m := defaultMount(); m != "" {
+			s.settings.Mount, s.settings.MountSet = m, true
+			if err := s.settings.Save(); err != nil {
+				s.settings.Mount, s.settings.MountSet = "", false
+			}
+		}
+	}
 	want := s.settings.Mount
 	if s.vkey == nil || s.store() == nil || s.signal != "" { // SOS-1: no disk while the cloud holds a signal
 		want = ""

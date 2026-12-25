@@ -836,6 +836,7 @@ func (s *Service) SetPrefs(p Prefs) error {
 			return err
 		}
 		s.settings.Mount = m
+		s.settings.MountSet = true
 	}
 	if p.MountKeep != nil {
 		s.settings.MountKeep = *p.MountKeep
@@ -985,9 +986,11 @@ func (s *Service) SyncOnce() (busy bool, err error) {
 		}
 	} else {
 		s.lastErr, s.lastSync = "", time.Now()
-		if rev, ok, rerr := e.Vault.Store.Rev(vault.ManifestKey); rerr == nil && ok {
-			s.lastRev = rev
-		}
+		// POLL-1: the revision the pass read or wrote, not the one there
+		// now: a change orOS made during the pass is then seen by the
+		// next 30-second check instead of waiting for the 10-minute pass
+		// (the laptop test: edits from orOS took up to 8 minutes).
+		s.lastRev = res.Rev
 	}
 	s.mu.Unlock()
 	s.notify()

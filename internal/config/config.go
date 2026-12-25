@@ -37,6 +37,9 @@ type Settings struct {
 	// NoUpdateCheck: never ask GitHub for a newer release (UPD-1).
 	NoUpdateCheck bool   `json:"noUpdateCheck,omitempty"`
 	Mount         string `json:"mount,omitempty"` // folder showing the whole orOS disk (Linux); "" = off
+	// MountSet: the person (or MOUNT-ON's first default) chose Mount, so
+	// an empty Mount is their "off" and stays off.
+	MountSet bool `json:"mountSet,omitempty"`
 	// MountKeep: the Explorer folder keeps a full copy of every orOS
 	// file on this computer, except this computer's own Drive folder
 	// (KEEP-1). Off: files download when opened.

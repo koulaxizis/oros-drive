@@ -22,6 +22,8 @@ func newService(t *testing.T) (*Service, string) {
 	t.Setenv("OROS_DRIVE_CONFIG", filepath.Join(dir, "config"))
 	t.Setenv("OROS_DRIVE_NO_KEYRING", "1")
 	t.Setenv("OROS_DRIVE_STORE_DIR", filepath.Join(dir, "cloud"))
+	// MOUNT-ON shows the disk at ~/orOS by default: never the real home.
+	t.Setenv("HOME", dir)
 	s, err := NewService("test")
 	if err != nil {
 		t.Fatal(err)

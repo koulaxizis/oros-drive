@@ -288,8 +288,10 @@ func TestDeletesFlowBothWaysAndLocalGoesToTrash(t *testing.T) {
 	if _, ok := read(t, la, "old/gone-there.txt"); ok {
 		t.Fatal("local still has the file deleted in orOS")
 	}
-	if _, err := os.Stat(filepath.Join(la, "old")); !os.IsNotExist(err) {
-		t.Fatal("emptied folder left behind")
+	// DIR-M: the emptied folder stays, as it does in orOS; only orOS's
+	// tombstone takes it away (TestFoldersTravelEmptyOnesToo).
+	if _, err := os.Stat(filepath.Join(la, "old")); err != nil {
+		t.Fatal("emptied folder removed without a tombstone")
 	}
 	tr := files(t, a.Trash.(*DirTrash).Root)
 	if len(tr) != 1 || !strings.HasSuffix(tr[0], "Docs/old/gone-there.txt") {
