@@ -151,7 +151,7 @@ func (s *Service) RunBackup(id string) error {
 		return errors.New("no such backup")
 	}
 	b := &s.settings.Backups[i]
-	job := backup.Job{Dest: b.Dest, DiskID: b.DiskID, Device: s.settings.Device, Sources: backup.Labels(b.Folders), Keep: b.Keep}
+	job := backup.Job{Dest: b.Dest, DiskID: b.DiskID, Device: s.settings.Device, Sources: backup.Labels(b.Folders), Keep: b.Keep, SkipCache: b.SkipCache}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	s.bk.running, s.bk.cancel, s.bk.done, s.bk.prog = id, cancel, done, &backup.Progress{}
@@ -240,6 +240,8 @@ type BackupInput struct {
 	Folders []string `json:"folders"`
 	Keep    int      `json:"keep"`
 	When    string   `json:"when"`
+	// SkipCache: leave out cache folders (SKIP-CACHE).
+	SkipCache bool `json:"skipCache"`
 }
 
 // SaveBackup makes or changes a backup setting. The chosen folder must
@@ -318,7 +320,7 @@ func (s *Service) SaveBackup(in BackupInput) (config.Backup, error) {
 			return config.Backup{}, errors.New("backup-same-disk")
 		}
 	}
-	nb := config.Backup{ID: in.ID, Dest: dest, DiskID: diskID, Folders: folders, Keep: keep, When: when}
+	nb := config.Backup{ID: in.ID, Dest: dest, DiskID: diskID, Folders: folders, Keep: keep, When: when, SkipCache: in.SkipCache}
 	i := -1
 	if in.ID != "" {
 		if i = s.backupIndexLocked(in.ID); i < 0 {

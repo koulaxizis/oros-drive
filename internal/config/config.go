@@ -81,6 +81,8 @@ type Backup struct {
 	LastTry int64  `json:"lastTry,omitempty"` // unix ms of the last start
 	Err     string `json:"err,omitempty"`     // why the last run did not finish
 	Snap    string `json:"snap,omitempty"`    // the last complete copy's folder
+	// SkipCache leaves out cache folders (backup.CacheDir), off by default.
+	SkipCache bool `json:"skipCache,omitempty"`
 }
 
 func settingsFile() (string, error) {
