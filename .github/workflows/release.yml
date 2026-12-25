@@ -87,6 +87,12 @@ jobs:
     needs: [package, windows-setup]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    # NO-SILENT-RELEASE (Chris 2026-12-25: «η τελική απόφαση είναι μόνο με
+    # δικό μου approve στο GitHub»): nothing is released until Chris's
+    # Approve in the environment "release" (required reviewer koulaxizis).
+    # The orOS release train approves it with Chris's token after his
+    # Approve of the train. Scoop and winget follow this job.
+    environment: release
     permissions:
       contents: write
       # Build provenance: a signed statement that these files came from
