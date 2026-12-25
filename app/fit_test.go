@@ -106,3 +106,20 @@ func TestSettingsPageSaysWhyAFolderWasNotAdded(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 }
+
+// LIB-1: a new folder is weighed without its library files, which stay here.
+func TestFolderIsWeighedWithoutLibraries(t *testing.T) {
+	dir := t.TempDir()
+	for rel, n := range map[string]int{"report.txt": 10, "wiki.zim": 1000, "Kiwix/a.bin": 1000, "models/m.gguf": 1000} {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if total, files, _ := folderSize(dir); total != 10 || files != 1 {
+		t.Fatalf("weighed %d bytes in %d files, want 10 in 1", total, files)
+	}
+}

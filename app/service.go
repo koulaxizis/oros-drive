@@ -721,6 +721,23 @@ func (s *Service) PauseFolder(id string, paused bool) error {
 	return errors.New("no such folder")
 }
 
+// SetFolderLibraries lets a folder's library files (LIB-1: .zim, offline
+// maps, models) be mirrored too, or leaves them where they are again
+// (nothing is deleted either way).
+func (s *Service) SetFolderLibraries(id string, on bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.settings.Folders {
+		if s.settings.Folders[i].ID == id {
+			s.settings.Folders[i].Libraries = on
+			defer s.settingsChanged()
+			defer s.Kick()
+			return s.settings.Save()
+		}
+	}
+	return errors.New("no such folder")
+}
+
 // ErrHeldChanged: the held deletions the person approved are not the
 // set waiting now.
 var ErrHeldChanged = errors.New("the list changed meanwhile; look at it again")
