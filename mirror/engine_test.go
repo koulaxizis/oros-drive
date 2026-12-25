@@ -1087,3 +1087,68 @@ func TestWantsAreReadWithCare(t *testing.T) {
 		t.Fatalf("device %q", d)
 	}
 }
+
+// LIB-1 (Chris 2026-12-25): library files (.zim, offline maps, models,
+// anything under a Kiwix folder) stay where they are unless the folder
+// picks them; leaving them out deletes nothing on either side, also for a
+// folder that synced them before.
+func TestLibraryFilesStayWhereTheyAre(t *testing.T) {
+	e := newEnv(t)
+	a := e.device("a")
+	la := a.folder("docs", R)
+	write(t, la, "report.txt", "mine")
+	write(t, la, "wikipedia_el.zim", "zim")
+	write(t, la, "Kiwix/notes.txt", "kiwix's")
+	write(t, la, "big.zimaa", "part")
+	write(t, la, "maps/greece.pmtiles", "tiles")
+	r := a.sync()
+	if r.Uploaded != 1 {
+		t.Fatalf("uploaded %d, want only report.txt", r.Uploaded)
+	}
+	c := e.cloud()
+	if len(c) != 1 || c[R+"/report.txt"] != "mine" {
+		t.Fatalf("cloud %v", c)
+	}
+	if got := r.Folders["docs"].LibraryOnly; len(got) != 4 {
+		t.Fatalf("library list %v", got)
+	}
+	// A library file another device put in orOS is not downloaded and not deleted.
+	e.put(R+"/from-elsewhere.zim", "theirs")
+	if r := a.sync(); r.Downloaded+r.DeletedRemote+r.DeletedLocal != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if _, ok := read(t, la, "from-elsewhere.zim"); ok {
+		t.Fatal("a library file came down")
+	}
+	if e.cloud()[R+"/from-elsewhere.zim"] != "theirs" {
+		t.Fatal("a library file in orOS was deleted")
+	}
+
+	// A folder that picked libraries sends them; leaving them out again
+	// deletes nothing, also when they are then deleted on one side.
+	a.pairs[0].Libraries = true
+	if r := a.sync(); r.Uploaded != 4 || r.Downloaded != 1 {
+		t.Fatalf("with libraries: %+v", r)
+	}
+	a.pairs[0].Libraries = false
+	if r := a.sync(); r.Uploaded+r.Downloaded+r.DeletedRemote+r.DeletedLocal != 0 {
+		t.Fatalf("libraries left out again: %+v", r)
+	}
+	os.Remove(filepath.Join(la, "wikipedia_el.zim"))
+	e.del(R + "/maps/greece.pmtiles")
+	if r := a.sync(); r.DeletedRemote+r.DeletedLocal != 0 || r.Folders["docs"].HeldDeletes != 0 {
+		t.Fatalf("a deletion crossed over: %+v", r)
+	}
+	if e.cloud()[R+"/wikipedia_el.zim"] != "zim" {
+		t.Fatal("the cloud copy of a library file was deleted")
+	}
+	if got, _ := read(t, la, "maps/greece.pmtiles"); got != "tiles" {
+		t.Fatal("the local copy of a library file was deleted")
+	}
+	for rel, want := range map[string]bool{"a.zim": true, "A/B.ZIM": true, "x.zimab": true, "kiwix/a.txt": true,
+		"oros-library/maps/x": true, "m.gguf": true, "osm/greece.osm.pbf": true, "zim.txt": false, "kiwix.txt": false, "Documents/report.pdf": false} {
+		if LibraryRel(rel) != want {
+			t.Errorf("LibraryRel(%q) = %v", rel, !want)
+		}
+	}
+}

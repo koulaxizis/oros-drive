@@ -356,6 +356,17 @@ func (u *UI) Handler() http.Handler {
 	}
 	folderOp("/api/folders/remove", func(id string, _ bool) error { return u.S.RemoveFolder(id) })
 	folderOp("/api/folders/pause", u.S.PauseFolder)
+	// LIB-1: {id, on} mirrors the folder's library files too, or not.
+	api("/api/folders/libraries", "POST", func(r *http.Request) (any, error) {
+		var in struct {
+			ID string `json:"id"`
+			On bool   `json:"on"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			return nil, err
+		}
+		return nil, u.S.SetFolderLibraries(in.ID, in.On)
+	})
 	// A folder's held deletions: exactly the set the page listed.
 	api("/api/folders/approve", "POST", func(r *http.Request) (any, error) {
 		var in struct{ ID, Sig string }

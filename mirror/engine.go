@@ -38,6 +38,9 @@ type Pair struct {
 	Local  string `json:"local"`  // absolute folder on this computer
 	Remote string `json:"remote"` // "/internal/Drive/<device>/<name>"
 	Paused bool   `json:"paused,omitempty"`
+	// Libraries: library files (LibraryRel: .zim, offline maps, models)
+	// are mirrored too; by default they stay where they are (LIB-1).
+	Libraries bool `json:"libraries,omitempty"`
 }
 
 // Name is the folder's display name.
@@ -135,8 +138,11 @@ type FolderStatus struct {
 	Held      []HeldDelete `json:"held,omitempty"`
 	HeldSig   string       `json:"heldSig,omitempty"`
 	LocalOnly []string     `json:"localOnly,omitempty"` // too big to upload
-	Skipped   []string     `json:"skipped,omitempty"`   // cloud names this system cannot hold, case clashes, unreadable
-	LastSync  time.Time    `json:"lastSync,omitempty"`
+	// LibraryOnly: library files left where they are (LIB-1), here or in
+	// orOS, at most MaxHeldList.
+	LibraryOnly []string  `json:"libraryOnly,omitempty"`
+	Skipped     []string  `json:"skipped,omitempty"` // cloud names this system cannot hold, case clashes, unreadable
+	LastSync    time.Time `json:"lastSync,omitempty"`
 }
 
 // HeldDelete is one held deletion. In says where the file was deleted:
@@ -397,6 +403,20 @@ func (e *Engine) planFolder(p *Pair, f Folder, st *State, remote *vault.Remote, 
 		res.Busy = true
 	}
 	fs.Skipped = append(fs.Skipped, sc.unread...)
+	lib := map[string]bool{}
+	if !p.Libraries {
+		for rel := range sc.files {
+			if LibraryRel(rel) {
+				delete(sc.files, rel)
+				lib[rel] = true
+			}
+		}
+		for rel := range st.Files {
+			if LibraryRel(rel) {
+				delete(st.Files, rel) // forgotten, never an action
+			}
+		}
+	}
 
 	// The cloud side of this folder, as relative paths.
 	prefix := p.Remote + "/"
@@ -409,6 +429,10 @@ func (e *Engine) planFolder(p *Pair, f Folder, st *State, remote *vault.Remote, 
 		rel := full[len(prefix):]
 		if ignoredRel(rel) {
 			continue // a lock file (or one inside a folder the scan skips): never mirrored, never deleted
+		}
+		if !p.Libraries && LibraryRel(rel) {
+			lib[rel] = true
+			continue // LIB-1: left in orOS, not downloaded, not deleted
 		}
 		if !RelOK(rel, goos) {
 			fs.Skipped = append(fs.Skipped, rel)
@@ -432,6 +456,14 @@ func (e *Engine) planFolder(p *Pair, f Folder, st *State, remote *vault.Remote, 
 			cloudFold[k] = rel
 		}
 		cloud[rel] = ent
+	}
+
+	for rel := range lib {
+		fs.LibraryOnly = append(fs.LibraryOnly, rel)
+	}
+	sort.Strings(fs.LibraryOnly)
+	if len(fs.LibraryOnly) > MaxHeldList {
+		fs.LibraryOnly = fs.LibraryOnly[:MaxHeldList]
 	}
 
 	all := map[string]bool{}

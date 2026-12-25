@@ -54,6 +54,14 @@ func folderSize(local string) (total int64, files int, largest []FileSize) {
 			}
 			return nil
 		}
+		// LIB-1: a new folder leaves its library files (.zim, maps,
+		// models) here, so they are not weighed either.
+		if rel, err := filepath.Rel(local, p); err == nil && p != local && libraryPath(filepath.ToSlash(rel), d.IsDir()) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
 		if n++; n > walkCap {
 			return fs.SkipAll
 		}
@@ -135,4 +143,13 @@ func (s *Service) AddFolderFit(local, name string, force bool) (mirror.Pair, err
 		}
 	}
 	return s.AddFolder(local, name)
+}
+
+// libraryPath: a file or folder of a new mirrored folder that stays here
+// (LIB-1); a folder counts when everything under it would.
+func libraryPath(rel string, dir bool) bool {
+	if dir {
+		return mirror.LibraryRel(rel + "/.")
+	}
+	return mirror.LibraryRel(rel)
 }

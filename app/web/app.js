@@ -47,6 +47,9 @@ var T = {
     approve: "Yes, delete them", keepPaused: "No, pause this folder",
     files: "{n} files", file1: "1 file", auto: "Auto", lastSync: "synced {t}",
     localOnly: "{n} files are bigger than the limit and stay only on this computer",
+    libOnly: "{n} library files (encyclopedias, offline maps, AI models) stay where they are and are not synced",
+    libOn: "Sync library files too", libOff: "Keep library files out",
+    libOnAsk: "Library files can be gigabytes and fill your cloud. Sync them in this folder anyway?",
     skipped: "{n} files were skipped (names this system cannot hold, or unreadable)",
     open: "Open", remove: "Stop mirroring", removeAsk: "Stop mirroring this folder? Files stay here and in orOS.",
     diskTitle: "The orOS disk as a folder",
@@ -154,6 +157,9 @@ var T = {
     approve: "Ναι, σβήσ' τα", keepPaused: "Όχι, παύση του φακέλου",
     files: "{n} αρχεία", file1: "1 αρχείο", auto: "Αυτόματα", lastSync: "συγχρονίστηκε {t}",
     localOnly: "{n} αρχεία είναι μεγαλύτερα από το όριο και μένουν μόνο σε αυτόν τον υπολογιστή",
+    libOnly: "{n} αρχεία βιβλιοθηκών (εγκυκλοπαίδειες, χάρτες χωρίς internet, μοντέλα AI) μένουν εκεί που είναι και δεν συγχρονίζονται",
+    libOn: "Συγχρονισμός και των βιβλιοθηκών", libOff: "Χωρίς τις βιβλιοθήκες",
+    libOnAsk: "Τα αρχεία βιβλιοθηκών μπορεί να είναι πολλά GB και να γεμίσουν το cloud σου. Να συγχρονιστούν σε αυτόν τον φάκελο;",
     skipped: "{n} αρχεία παραλείφθηκαν (ονόματα που δεν χωράνε σε αυτό το σύστημα ή αρχεία που δεν διαβάζονται)",
     open: "Άνοιγμα", remove: "Τέλος mirror", removeAsk: "Να σταματήσει το mirror αυτού του φακέλου; Τα αρχεία μένουν εδώ και στο orOS.",
     diskTitle: "Ο δίσκος του orOS ως φάκελος",
@@ -609,6 +615,8 @@ function renderFolders() {
     }
     if (f.localOnly && f.localOnly.length) li.appendChild(list(p.id + ":big", t("localOnly", { n: f.localOnly.length }), f.localOnly));
     if (f.skipped && f.skipped.length) li.appendChild(list(p.id + ":skipped", t("skipped", { n: f.skipped.length }), f.skipped));
+    // LIB-1: library files stay out by default; the person can pick them.
+    if (!p.libraries && f.libraryOnly && f.libraryOnly.length) li.appendChild(list(p.id + ":lib", t("libOnly", { n: f.libraryOnly.length }), f.libraryOnly));
     var row = el("div", "row wrap");
     var open = el("button", "btn small", t("open"));
     open.onclick = function () { api("folders/open", { id: p.id }); };
@@ -616,7 +624,16 @@ function renderFolders() {
     pause.onclick = function () { api("folders/pause", { id: p.id, paused: !p.paused }).then(refresh); };
     var rm = el("button", "btn small danger", t("remove"));
     rm.onclick = function () { if (confirm(t("removeAsk"))) api("folders/remove", { id: p.id }).then(refresh); };
-    row.appendChild(open); row.appendChild(pause); row.appendChild(rm);
+    row.appendChild(open); row.appendChild(pause);
+    if (p.libraries || (f.libraryOnly && f.libraryOnly.length)) {
+      var lib = el("button", "btn small", p.libraries ? t("libOff") : t("libOn"));
+      lib.onclick = function () {
+        if (!p.libraries && !confirm(t("libOnAsk"))) return;
+        api("folders/libraries", { id: p.id, on: !p.libraries }).then(refresh);
+      };
+      row.appendChild(lib);
+    }
+    row.appendChild(rm);
     li.appendChild(row);
     ul.appendChild(li);
   });
