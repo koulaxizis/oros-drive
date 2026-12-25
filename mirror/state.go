@@ -24,6 +24,11 @@ type State struct {
 	// copy, so a pass that fails after making the copy does not make a
 	// second one (vault.js CONFLICT_KEY).
 	Conflicts map[string]string `json:"conflicts,omitempty"`
+	// Dirs (DIR-M): folders, by relative path, that were here and in
+	// orOS (listed or holding files) at the last pass. Only a folder
+	// known here is deleted on either side, so a fresh or lost state
+	// never deletes a folder.
+	Dirs map[string]bool `json:"dirs,omitempty"`
 }
 
 func (s *State) synced() bool {
@@ -40,7 +45,7 @@ func stateFile(dir, id string) string { return filepath.Join(dir, id+".json") }
 // LoadState reads a folder's state; a missing file is a fresh state.
 // A fresh state never deletes anything: a deletion needs a Base.
 func LoadState(dir, id string) (*State, error) {
-	s := &State{Files: map[string]*Record{}, Conflicts: map[string]string{}}
+	s := &State{Files: map[string]*Record{}, Conflicts: map[string]string{}, Dirs: map[string]bool{}}
 	b, err := os.ReadFile(stateFile(dir, id))
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -56,6 +61,9 @@ func LoadState(dir, id string) (*State, error) {
 	}
 	if s.Conflicts == nil {
 		s.Conflicts = map[string]string{}
+	}
+	if s.Dirs == nil {
+		s.Dirs = map[string]bool{}
 	}
 	return s, nil
 }
@@ -122,6 +130,7 @@ func NoteCloud(dir, id string) (changed bool, err error) {
 			r.Base = ""
 		}
 		st.Conflicts = map[string]string{}
+		st.Dirs = map[string]bool{}
 		if err := st.Save(dir, fid); err != nil {
 			return false, err
 		}

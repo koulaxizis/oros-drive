@@ -9,7 +9,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strings"
 )
 
 // FileInfo describes one entry of a mirrored folder.
@@ -33,9 +32,19 @@ type Folder interface {
 	// Write replaces the file in one step (no reader sees half a file),
 	// creating parent folders, and returns the new file's info.
 	Write(rel string, data []byte) (FileInfo, error)
-	// Remove moves the file to the trash and removes folders it leaves
-	// empty, up to the root.
+	// Remove moves the file to the trash. The folders it leaves empty
+	// stay: a folder leaves only when orOS deleted it (DIR-M).
 	Remove(rel string) error
+}
+
+// DirFolder is a Folder that can also make and remove folders (DIR-M).
+// A Folder without it still sends its folders to orOS; folders made or
+// deleted in orOS then wait for its files.
+type DirFolder interface {
+	// Mkdir makes the folder and its parents.
+	Mkdir(rel string) error
+	// RemoveDir removes the folder only when it is empty.
+	RemoveDir(rel string) error
 }
 
 func isNotExist(err error) bool { return errors.Is(err, fs.ErrNotExist) }
@@ -123,11 +132,15 @@ func (f *OSFolder) Remove(rel string) error {
 	} else if err := os.Remove(abs); err != nil {
 		return err
 	}
-	root := filepath.Clean(f.Root)
-	for d := filepath.Dir(abs); d != root && strings.HasPrefix(d, root); d = filepath.Dir(d) {
-		if os.Remove(d) != nil {
-			break
-		}
-	}
 	return nil
+}
+
+func (f *OSFolder) Mkdir(rel string) error { return os.MkdirAll(f.abs(rel), 0o755) }
+
+// RemoveDir: os.Remove never removes a folder that holds anything.
+func (f *OSFolder) RemoveDir(rel string) error {
+	if rel == "" {
+		return errors.New("the mirrored folder itself is never removed")
+	}
+	return os.Remove(f.abs(rel))
 }

@@ -114,3 +114,25 @@ func TestMountHidesTheComputersOwnFolder(t *testing.T) {
 		t.Fatalf("%v", ents)
 	}
 }
+
+// MOUNT-ON (USB beta.20 laptop test): signed in and unlocked, the disk is
+// shown at ~/orOS without a click; a person who turned it off keeps it off.
+func TestMountIsOnByDefault(t *testing.T) {
+	s, dir := newService(t)
+	if err := s.Unlock(pass, true); err != nil {
+		t.Fatal(err)
+	}
+	s.syncMount()
+	defer s.unmount()
+	if got := s.Status().Settings.Mount; got != filepath.Join(dir, "orOS") {
+		t.Fatalf("mount setting %q", got)
+	}
+	off := ""
+	if err := s.SetPrefs(Prefs{Mount: &off}); err != nil {
+		t.Fatal(err)
+	}
+	s.syncMount()
+	if got := s.Status().Settings.Mount; got != "" {
+		t.Fatalf("turned off, came back as %q", got)
+	}
+}

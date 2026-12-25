@@ -183,6 +183,11 @@ type Result struct {
 	// again after this long.
 	Later   time.Duration            `json:"later,omitempty"`
 	Folders map[string]*FolderStatus `json:"folders"`
+	// Rev: the manifest revision this pass read or wrote last ("" with
+	// no manifest). A write by orOS after it is a change this pass did
+	// not see (POLL-1): compare with this, never with a revision read
+	// after the pass.
+	Rev string `json:"-"`
 }
 
 // Engine runs passes. One pass at a time.
@@ -208,9 +213,10 @@ type Engine struct {
 	// Sleep waits before a re-run after a conflict; nil = time.Sleep.
 	Sleep func(time.Duration)
 
-	mu    sync.Mutex
-	upAt  map[string]time.Time // vault path → when this engine last sent it up (CHURN-1)
-	wants map[string]bool      // DQ-1: orOS's asks read at the start of this pass
+	mu     sync.Mutex
+	upAt   map[string]time.Time // vault path → when this engine last sent it up (CHURN-1)
+	wants  map[string]bool      // DQ-1: orOS's asks read at the start of this pass
+	dirOps []dirOp              // DIR-M: folder list changes this pass makes
 }
 
 // Progress is how far a pass's uploads are. Before the first call of a
@@ -296,6 +302,9 @@ func (e *Engine) Sync(pairs []Pair, approve map[string]string) (*Result, error) 
 			return nil, err
 		}
 		res, err := e.pass(remote, pairs, approve)
+		if res != nil {
+			res.Rev = remote.Rev
+		}
 		if errors.Is(err, vault.ErrConflict) {
 			if tries < 2 {
 				e.conflictPause()
@@ -326,6 +335,7 @@ func (e *Engine) pass(remote *vault.Remote, pairs []Pair, approve map[string]str
 	states := map[string]*State{}
 	var todo []*work
 	e.wants = e.Vault.Wants(e.now()) // DQ-1
+	e.dirOps = nil
 
 	for i := range pairs {
 		p := &pairs[i]
@@ -364,7 +374,7 @@ func (e *Engine) pass(remote *vault.Remote, pairs []Pair, approve map[string]str
 		todo = append(todo, w...)
 	}
 
-	if len(todo) > 0 && !remote.Exists && e.CanCreate != nil {
+	if (len(todo) > 0 || len(e.dirOps) > 0) && !remote.Exists && e.CanCreate != nil {
 		if err := e.CanCreate(); err != nil {
 			return res, err
 		}
@@ -619,6 +629,7 @@ func (e *Engine) planFolder(p *Pair, f Folder, st *State, remote *vault.Remote, 
 			delete(st.Files, rel)
 		}
 	}
+	e.planDirs(p, f, st, remote, sc, cloud, todo, held, fs)
 	fs.Files = len(sc.files)
 	return todo, nil
 }
@@ -778,7 +789,15 @@ func (e *Engine) commit(remote *vault.Remote, todo []*work, opt Options, res *Re
 		}
 	}
 	tell(nil)
-	for first := true; len(todo) > 0; first = false {
+	// DIR-M: the folder list goes with the first manifest write, or
+	// with one of its own when no file goes.
+	var dirs []dirOp
+	for _, o := range e.dirOps {
+		if o.apply(remote, e.now()) {
+			dirs = append(dirs, o)
+		}
+	}
+	for first := true; len(todo) > 0 || (first && len(dirs) > 0); first = false {
 		if !first && opt.UploadFor > 0 && e.now().Sub(start) >= opt.UploadFor {
 			res.Busy = true // the rest goes in the next pass, after its downloads
 			break
@@ -835,12 +854,25 @@ func (e *Engine) commit(remote *vault.Remote, todo []*work, opt Options, res *Re
 			done = append(done, w)
 			tell(w)
 		}
-		if len(done) == 0 {
+		if len(done) == 0 && len(dirs) == 0 {
 			continue
 		}
 		e.noteQueue(remote, ups[min(pr.FilesDone, len(ups)):], all)
 		if err := e.Vault.Commit(remote); err != nil {
 			return err
+		}
+		if len(dirs) > 0 {
+			e.committedDirs(dirs)
+			saved := map[string]bool{}
+			for _, o := range dirs {
+				if o.st != nil && !saved[o.pair.ID] {
+					saved[o.pair.ID] = true
+					if err := o.st.Save(e.StateDir, o.pair.ID); err != nil {
+						return fmt.Errorf("saving state: %w", err)
+					}
+				}
+			}
+			dirs = nil
 		}
 		for _, w := range done {
 			if w.delete {

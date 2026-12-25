@@ -205,3 +205,44 @@ func TestOrOSAsksFirstAndSeesTheQueue(t *testing.T) {
 		t.Fatalf("orOS reads the queue as %s (%v)", raw, err)
 	}
 }
+
+// DIR-M with the real vault.js: folders, empty ones too, and folder
+// deletions travel both ways between a mirrored folder and orOS.
+func TestMirrorFoldersWithBrowser(t *testing.T) {
+	m := setupMirror(t)
+	m.writeLocal("keep.txt", "k")
+	os.MkdirAll(filepath.Join(m.local, "empty", "inner"), 0o755)
+	m.pass()
+	m.browser(false)
+	isDir := func(p string) bool { fi, err := os.Stat(p); return err == nil && fi.IsDir() }
+	if !isDir(filepath.Join(m.disk, driveDir, "empty", "inner")) {
+		t.Fatal("empty folder made here did not reach orOS")
+	}
+	// orOS makes a folder.
+	os.MkdirAll(filepath.Join(m.disk, driveDir, "from-orOS"), 0o755)
+	m.browser(true)
+	m.pass()
+	if !isDir(filepath.Join(m.local, "from-orOS")) {
+		t.Fatal("folder made in orOS not made here")
+	}
+	// Deleted here: gone in orOS.
+	os.RemoveAll(filepath.Join(m.local, "empty"))
+	m.pass()
+	m.browser(false)
+	if isDir(filepath.Join(m.disk, driveDir, "empty")) {
+		t.Fatal("folder deleted here still in orOS")
+	}
+	// Deleted in orOS: gone here.
+	os.RemoveAll(filepath.Join(m.disk, driveDir, "from-orOS"))
+	m.browser(true)
+	m.pass()
+	if isDir(filepath.Join(m.local, "from-orOS")) {
+		t.Fatal("folder deleted in orOS still here")
+	}
+	if _, err := os.Stat(filepath.Join(m.local, "keep.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if r := m.pass(); r.Uploaded+r.Downloaded+r.DeletedLocal+r.DeletedRemote != 0 {
+		t.Fatalf("mirror not quiet: %+v", r)
+	}
+}
